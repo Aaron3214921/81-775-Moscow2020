@@ -87,15 +87,60 @@ else
 		if Train:GetNW2Int("Roter:Power",0) <= 0 then return end
 		if not Train:GetNW2Bool("CIK:Power") then return end
 
-		local line  = Train:GetNW2Int("CIK:Line",1)
-		local ls    = Train:GetNW2Int("CIK:LastStation",1)
-		local path  = Train:GetNW2Int("CIK:Path",1)
-		local route = Train:GetNW2Int("CIK:Route",0)
+		local line   = Train:GetNW2Int("CIK:Line",1)
+		local ls     = Train:GetNW2Int("CIK:LastStation",1)
+		local path   = Train:GetNW2Int("CIK:Path",1)
+		local route  = Train:GetNW2Int("CIK:Route",0)
+		local isLoop = Train:GetNW2Bool("CIK:IsLoop", false)
 		local customStation = Train:GetNW2String("CIK:LastStationText", "")
 
-		local Station
+		draw.SimpleText(Format("%03d",route),'Metrostroi_775_Router_numbers',5,36,Color(255,255,255), 0, 1)
+
+		if isLoop then
+			local cycle = 16
+			local switchTime = 8
+			local animTime = 0.5
+			local t = CurTime() % cycle
+
+			local currentText, nextText
+			if t < switchTime then
+				currentText = "| МАРШРУТ"
+				nextText = "| ROUTE"
+			else
+				currentText = "| ROUTE"
+				nextText = "| МАРШРУТ"
+			end
+
+			local phaseTime = t % switchTime
+			local alphaCurr = 255
+			local alphaNext = 0
+			local yOffsetCurr = 0
+			local yOffsetNext = 0
+
+			if phaseTime > (switchTime - animTime) then
+				local progress = (phaseTime - (switchTime - animTime)) / animTime
+				local smooth = math.EaseInOut and math.EaseInOut(progress, 0, 1) or progress
+				alphaCurr = math.Clamp(math.Round(255 * (1 - smooth)), 0, 255)
+				alphaNext = math.Clamp(math.Round(255 * smooth), 0, 255)
+				yOffsetCurr = -18 * smooth
+				yOffsetNext = 18 * (1 - smooth)
+			end
+
+			if alphaCurr > 0 then
+				draw.SimpleText(currentText,'Metrostroi_775_Router_station',114,36 + yOffsetCurr,Color(255,255,255,alphaCurr), 0, 1)
+			end
+			if alphaNext > 0 then
+				draw.SimpleText(nextText,'Metrostroi_775_Router_station',114,36 + yOffsetNext,Color(255,255,255,alphaNext), 0, 1)
+			end
+			return
+		end
+
+		local stNameRu = ""
+		local stNameEn = ""
+
 		if customStation ~= "" then
-			Station = "| "..customStation
+			stNameRu = customStation
+			stNameEn = customStation
 		else
 			local map = Metrostroi.ANNOUNCER_MAP_775
 			local lineData = map and map[line]
@@ -104,10 +149,48 @@ else
 			local idx = path == 2 and (#stations - ls + 1) or ls
 			local st = stations[idx]
 			if not st then return end
-			Station = "| "..st.name
+			stNameRu = st.fname or st.name
+			stNameEn = st.ename or st.name
 		end
 
-		draw.SimpleText(Format("%03d",route),'Metrostroi_775_Router_numbers',5,36,Color(255,255,255), 0, 1)
-		draw.SimpleText(Station,'Metrostroi_775_Router_station',114,36,Color(255,255,255), 0, 1)
+		if stNameEn and stNameEn ~= "" and stNameEn ~= stNameRu then
+			local cycle = 16
+			local switchTime = 8
+			local animTime = 0.5
+			local t = CurTime() % cycle
+
+			local currentText, nextText
+			if t < switchTime then
+				currentText = "| "..stNameRu
+				nextText = "| "..stNameEn
+			else
+				currentText = "| "..stNameEn
+				nextText = "| "..stNameRu
+			end
+
+			local phaseTime = t % switchTime
+			local alphaCurr = 255
+			local alphaNext = 0
+			local yOffsetCurr = 0
+			local yOffsetNext = 0
+
+			if phaseTime > (switchTime - animTime) then
+				local progress = (phaseTime - (switchTime - animTime)) / animTime
+				local smooth = math.EaseInOut and math.EaseInOut(progress, 0, 1) or progress
+				alphaCurr = math.Clamp(math.Round(255 * (1 - smooth)), 0, 255)
+				alphaNext = math.Clamp(math.Round(255 * smooth), 0, 255)
+				yOffsetCurr = -18 * smooth
+				yOffsetNext = 18 * (1 - smooth)
+			end
+
+			if alphaCurr > 0 then
+				draw.SimpleText(currentText,'Metrostroi_775_Router_station',114,36 + yOffsetCurr,Color(255,255,255,alphaCurr), 0, 1)
+			end
+			if alphaNext > 0 then
+				draw.SimpleText(nextText,'Metrostroi_775_Router_station',114,36 + yOffsetNext,Color(255,255,255,alphaNext), 0, 1)
+			end
+		else
+			draw.SimpleText("| "..stNameRu,'Metrostroi_775_Router_station',114,36,Color(255,255,255), 0, 1)
+		end
 	end
 end

@@ -258,54 +258,47 @@ end
 
 function ENT:OnButtonPress(button,ply)
 	if button == "PVZDoor" then self.PVZDoor = not self.PVZDoor end
-	do
-		local act, sd, k = string.match(button, "^AODDoor(%a+)(%a)(%d)$")
-		if act then
-			self.AODPush = self.AODPush or {}
-			self.AODPush[act..sd..k] = true
-			return
-		end
+
+	local act, sd, k = string.match(button, "^AODDoor(%a+)(%a)(%d)$")
+	if act then
+		self.AODPush = self.AODPush or {}
+		self.AODPush[act..sd..k] = true
+		return
 	end
 
-	do
-		local n = string.match(button, "^AODSeal(%d)Pl$")
-		n = tonumber(n)
-		if n and n >= 1 and n <= 8 then
-			self.AODStage = self.AODStage or {}
-			if (self.AODStage[n] or 0) == 0 then
-				self.AODStage[n] = 1
-				self:SetNW2Int("AOD"..n, 1)
-			end
-			return false
+	local n = string.match(button, "^AODSeal(%d)Pl$")
+	n = tonumber(n)
+	if n and n >= 1 and n <= 8 then
+		self.AODStage = self.AODStage or {}
+		if (self.AODStage[n] or 0) == 0 then
+			self.AODStage[n] = 1
+			self:SetNW2Int("AOD"..n, 1)
 		end
-	end
-	do
-		local kind, num = string.match(button, "^AOD(%a+)(%d+)$")
-		num = tonumber(num)
-		if kind and num and num >= 1 and num <= 8 then
-			self.AODStage = self.AODStage or {}
-			local st = self.AODStage[num] or 0
-			if kind == "Cover" then
-				if st == 1 then st = 2 elseif st == 2 then st = 1 end
-			elseif kind == "Handle" then
-				if st == 2 then st = 3 elseif st == 3 then st = 2 end
-			end
-			self.AODStage[num] = st
-			self:SetNW2Int("AOD"..num, st)
-			return
-		end
+		return false
 	end
 
+	local kind, num = string.match(button, "^AOD(%a+)(%d+)$")
+	num = tonumber(num)
+	if kind and num and num >= 1 and num <= 8 then
+		self.AODStage = self.AODStage or {}
+		local st = self.AODStage[num] or 0
+		if kind == "Cover" then
+			if st == 1 then st = 2 elseif st == 2 then st = 1 end
+		elseif kind == "Handle" then
+			if st == 2 then st = 3 elseif st == 3 then st = 2 end
+		end
+		self.AODStage[num] = st
+		self:SetNW2Int("AOD"..num, st)
+		return
+	end
 end
 
 function ENT:OnButtonRelease(button,ply)
-	do
-		local act, sd, k = string.match(button, "^AODDoor(%a+)(%a)(%d)$")
-		if act then
-			self.AODPush = self.AODPush or {}
-			self.AODPush[act..sd..k] = nil
-			return
-		end
+	local act, sd, k = string.match(button, "^AODDoor(%a+)(%a)(%d)$")
+	if act then
+		self.AODPush = self.AODPush or {}
+		self.AODPush[act..sd..k] = nil
+		return
 	end
 
 	if button == "K40_cap" then

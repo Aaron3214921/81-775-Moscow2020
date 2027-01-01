@@ -1,0 +1,9 @@
+"VertexLitGeneric"
+{
+    "$basetexture" "models/metrostroi_train/81-775/775_cabin_lining"
+    "$model" "1"
+    "$surfaceprop" "metal"
+    "$envmap" "env_cubemap"
+    "$envmaptint" "[0.012 0.013 0.014]"
+    "$envmapfresnel" "0.5"
+}

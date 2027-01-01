@@ -1038,6 +1038,10 @@ function ENT:Initialize()
     render.PushRenderTarget(self.Tickers,0,0,1024*2, 2*64)
     render.Clear(0, 0, 0, 0)
     render.PopRenderTarget()
+    self.DoorStates = {}
+    self.DoorLoopStates = {}
+    self.DoorPrev = {}
+    self.DoorMoveT = {}
     self.ReleasedPdT = 0
     self.PreviousRingState = false
     self.PreviousCompressorState = false
@@ -1414,11 +1418,6 @@ function ENT:Think()
     self:Animate("gv_wrench",   (self:GetPackedBool("GV") and 0 or 1),  0,0.5, 128,  1,false)
     self:ShowHideSmooth("gv_wrench",    CurTime() < self.ResetTime and 1 or 0.1)
 
-if not self.DoorStates then self.DoorStates = {} end
-if not self.DoorLoopStates then self.DoorLoopStates = {} end
-if not self.DoorPrev then self.DoorPrev = {} self.DoorMoveT = {} end
-
-do
 	local ecranMat = (self:GetNW2Bool("BNT:Active") == true and self:GetNW2Int("TV:Power",0) > 0) and "models/metrostroi_train/81-775/775_ecran.vtf" or "models/metrostroi_train/81-775/775_ecranoff.vtf"
 	for _, k in ipairs(ECRAN_KEYS) do
 		local e = self.ClientEnts[k]
@@ -1427,9 +1426,7 @@ do
 			e:SetMaterial(ecranMat)
 		end
 	end
-end
 
-do
 	local now = CurTime()
 	local blinkOn = now%0.5 > 0.25
 	local depart123 = self:GetNW2Bool("Depart123")
@@ -1485,11 +1482,11 @@ do
 				mat = blinkOn and DOOR_LED_RED or DOOR_LED_OFF
 			elseif isDoorOpen and speed < 2.5 and not isAlarmActive and not depart123 then
 				mat = DOOR_LED_GREEN
-			elseif not doorMoving and speed < 2.5 then
+			elseif not doorMoving and speed < 2.5 and depaeted then
 				mat = DOOR_LED_RED
+			elseif doorMoving then
+				mat = blink and DOOR_LED_RED or DOOR_LED_OFF
 			elseif not doorMoving and not depaeted and speed < 2.5 then
-				mat = DOOR_LED_RED
-			elseif blink then
 				mat = DOOR_LED_RED
 			else
 				mat = DOOR_LED_OFF
@@ -1520,7 +1517,6 @@ do
 		end
 		self:Animate(d.led,state,0,1,0.9,false)
 	end
-end
     local k53_cap_anim = self:Animate("floor_cap1", (self:GetPackedBool("K53_cap") and 1 or 0), 0,1,5,2)
     self:HidePanel("K53", k53_cap_anim < 0.3)
     self:HidePanel("K53_cap_Open", self:GetPackedBool("K53_cap"))

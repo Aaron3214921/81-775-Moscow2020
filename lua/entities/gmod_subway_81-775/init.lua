@@ -491,18 +491,15 @@ function ENT:Think()
 
 	local Panel = self.Panel
 	local MFDU = self.MFDU
-	if not NewMetrostroi then
-	end
 
 	local state = math.abs(self.BUTP.InverterFrequency/(11+self.BUTP.State*5))
     self:SetPackedRatio("asynccurrent", math.Clamp(state*(state+self.BUTP.State/1),0,1)*math.Clamp(self.Speed/6,0,1))
     self:SetPackedRatio("asyncstate", math.Clamp(self.BUTP.State/0.2*math.abs(self.BUTP.Current)/100,0,1))
-	do
-		local E = self.Electric
-		local lvl = 0
-		if E.Chopper > 0 and math.abs(self.Speed) > 10 then lvl = math.Clamp(math.max(E.Iexit/100, 0.5),0,1) end
-		self:SetPackedRatio("chopper", lvl)
-	end
+
+	local E = self.Electric
+	local chopperLvl = 0
+	if E.Chopper > 0 and math.abs(self.Speed) > 10 then chopperLvl = math.Clamp(math.max(E.Iexit/100, 0.5),0,1) end
+	self:SetPackedRatio("chopper", chopperLvl)
 
 	self:SetPackedRatio("Controller", self.Controller.Controller)
 	self:SetPackedRatio("Speed", self.Speed)
@@ -603,11 +600,9 @@ function ENT:Think()
 	self:SetPackedBool("BortPower", self.Electric.Power > 0)
 	self:SetPackedBool("RadioLit", self.Electric.Power > 0 or self.EmerPower.Value > 0)
 
-	do
-		local atc1, atc2 = self.ATC1, self.ATC2
-		local ring = (atc1.Active and (atc1.Ring or 0) > 0) or (atc2.Active and (atc2.Ring or 0) > 0)
-		self:SetPackedBool("RingEnabled", ring and self.BKPU.Active and self.Electric.Power > 0 or false)
-	end
+	local atc1, atc2 = self.ATC1, self.ATC2
+	local ring = (atc1.Active and (atc1.Ring or 0) > 0) or (atc2.Active and (atc2.Ring or 0) > 0)
+	self:SetPackedBool("RingEnabled", ring and self.BKPU.Active and self.Electric.Power > 0 or false)
 	self:SetPackedBool("CallRing", self.Electric.Power > 0 and self:ReadTrainWire(70) > 0 and self.Ring.Value < 0.5)
 
 	local power = self.Electric.Power > 0
@@ -812,43 +807,37 @@ function ENT:OnDecouple(isfront)
 end
 
 function ENT:OnButtonPress(button,ply)
-
-	do
-		local act, sd, k = string.match(button, "^AODDoor(%a+)(%a)(%d)$")
-		if act then
-			self.AODPush = self.AODPush or {}
-			self.AODPush[act..sd..k] = true
-			return
-		end
+	local act, sd, k = string.match(button, "^AODDoor(%a+)(%a)(%d)$")
+	if act then
+		self.AODPush = self.AODPush or {}
+		self.AODPush[act..sd..k] = true
+		return
 	end
 
-	do
-		local n = string.match(button, "^AODSeal(%d)Pl$")
-		n = tonumber(n)
-		if n and n >= 1 and n <= 8 then
-			self.AODStage = self.AODStage or {}
-			if (self.AODStage[n] or 0) == 0 then
-				self.AODStage[n] = 1
-				self:SetNW2Int("AOD"..n, 1)
-			end
-			return false
+	local n = string.match(button, "^AODSeal(%d)Pl$")
+	n = tonumber(n)
+	if n and n >= 1 and n <= 8 then
+		self.AODStage = self.AODStage or {}
+		if (self.AODStage[n] or 0) == 0 then
+			self.AODStage[n] = 1
+			self:SetNW2Int("AOD"..n, 1)
 		end
+		return false
 	end
-	do
-		local kind, num = string.match(button, "^AOD(%a+)(%d+)$")
-		num = tonumber(num)
-		if kind and num and num >= 1 and num <= 8 then
-			self.AODStage = self.AODStage or {}
-			local st = self.AODStage[num] or 0
-			if kind == "Cover" then
-				if st == 1 then st = 2 elseif st == 2 then st = 1 end
-			elseif kind == "Handle" then
-				if st == 2 then st = 3 elseif st == 3 then st = 2 end
-			end
-			self.AODStage[num] = st
-			self:SetNW2Int("AOD"..num, st)
-			return
+
+	local kind, num = string.match(button, "^AOD(%a+)(%d+)$")
+	num = tonumber(num)
+	if kind and num and num >= 1 and num <= 8 then
+		self.AODStage = self.AODStage or {}
+		local st = self.AODStage[num] or 0
+		if kind == "Cover" then
+			if st == 1 then st = 2 elseif st == 2 then st = 1 end
+		elseif kind == "Handle" then
+			if st == 2 then st = 3 elseif st == 3 then st = 2 end
 		end
+		self.AODStage[num] = st
+		self:SetNW2Int("AOD"..num, st)
+		return
 	end
 
 	if button == "MFDUCard" then
@@ -923,13 +912,11 @@ function ENT:OnButtonPress(button,ply)
 end
 
 function ENT:OnButtonRelease(button,ply)
-	do
-		local act, sd, k = string.match(button, "^AODDoor(%a+)(%a)(%d)$")
-		if act then
-			self.AODPush = self.AODPush or {}
-			self.AODPush[act..sd..k] = nil
-			return
-		end
+	local act, sd, k = string.match(button, "^AODDoor(%a+)(%a)(%d)$")
+	if act then
+		self.AODPush = self.AODPush or {}
+		self.AODPush[act..sd..k] = nil
+		return
 	end
 	if button == "K40_cap" then
 		if self.K40.Value == 1 and self.K31.Value == 1 then

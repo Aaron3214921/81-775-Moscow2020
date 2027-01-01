@@ -188,9 +188,11 @@ function TRAIN_SYSTEM:Think(dT)
 
 		local upiOK = Train.SF4.Value > 0 or RV.KROPosition == 0
 		self.Supply = cabOn and not self.Standby and self.ARSOK and upiOK
-		local want = cabKey and Train.VTBBlock.Value == 2 and Train.SF10.Value > 0
-		self.Blocked = want and self.BlockConfirmed
-		if not want then self.BlockConfirmed = not self.NeedBlockConfirm end
+		local reserve = cabKey and RV.KRRPosition ~= 0 and RV.KROPosition == 0
+		local want = cabKey and Train.SF10.Value > 0 and Train.VTBBlock.Value == 2
+		-- Automatic reserve operation never confirms the main cab request.
+		if reserve or not want then self.BlockConfirmed = not self.NeedBlockConfirm end
+		self.Blocked = want and (reserve or self.BlockConfirmed)
 
 		local rvtbTrip = cabKey and (Train.SF8.Value <= 0 or not self.ARSOK)
 		self.RVTBCmd = rvtbTrip
@@ -216,15 +218,16 @@ function TRAIN_SYSTEM:Think(dT)
 		end
 		self.RVTBVent = self.RVTBLatched or (rvtbTrip and V4)
 
-		local reserve   = cabKey and RV.KRRPosition ~= 0 and RV.KROPosition == 0
 		local needVigil = Train.ATSBlock.Value == 3
 		local vigilance = (Train.PB.Value > 0.5 or Train.Attention.Value > 0.5) or not needVigil
 		local hod       = Train.EmerX1.Value > 0.5 or Train.EmerX2.Value > 0.5
 		local k9open = Train.KRRH3 == nil or Train.KRRH3.Value > 0.5
 		reserve = reserve and k9open
-		self.ReserveNoCharge = (reserve and not (vigilance and hod)) and true or false
 		local moving = speed >= self.MovingSpeed
 		self.ReserveLeak = (reserve and not (vigilance and (hod or moving))) and true or false
+		-- With VTB blocked, allow the brake valve to recharge after a service
+		-- application while coasting. A reserve dump still takes precedence.
+		self.ReserveNoCharge = self.ReserveLeak or (reserve and not self.Blocked and not (vigilance and hod))
 		Train:WriteTrainWire(W_RESLEAK, self.ReserveLeak and 1 or 0)
 		local resChg
 		if Train.BKPU.Prepared == true and Train.BKPU.Active then

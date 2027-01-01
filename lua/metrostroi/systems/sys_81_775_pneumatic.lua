@@ -43,6 +43,7 @@ function TRAIN_SYSTEM:Initialize()
 	self.K1 = false
 	self.K2 = false
 	self.EmerBrake = 0
+	self.VTBStep2Hold = false
 	self.Train:LoadSystem("FrontBrakeLineIsolation","Relay","Switch", { normally_closed = true, bass = true})
 	self.Train:LoadSystem("RearBrakeLineIsolation","Relay","Switch", { normally_closed = true, bass = true})
 	self.Train:LoadSystem("FrontTrainLineIsolation","Relay","Switch", { normally_closed = true, bass = true})
@@ -350,6 +351,7 @@ function TRAIN_SYSTEM:Think(dT)
 
 	self.EmergencyBrakeActive = 0
 	local BTBU = Train.BTBU
+	local wasVTB = self.VTBApplied and not self.VTBBlocked
 	self.VTBApplied = BTBU and BTBU.VTBApplied or false
 	self.VTBBlocked = BTBU and BTBU.BlockWire or false
 	self.VTBPressure = 2.3+self.BrakeCylinderRegulationError+self.WeightLoadRatio*1.3
@@ -431,8 +433,24 @@ function TRAIN_SYSTEM:Think(dT)
 	end
 	Train:WriteTrainWire(46,self.EmerBrakeWork and 1 or 0)
 
-	if self.CraneToBC then
+	-- K29 selects pneumatic braking. Apply the separate holding command afterwards.
+	local reserve = Train:ReadTrainWire(14) > 0
+	if self.CraneToBC or (reserve and self.VTBBlocked and Power) then
 		EPMPressure = 0
+	end
+	if reserve or not self.VTBBlocked or not Power or self.ReverserOff or self.NotInitialized then
+		self.VTBStep2Hold = false
+	elseif wasVTB then
+		self.VTBStep2Hold = true
+	end
+	if self.VTBStep2Hold then
+		local drive = not Train.BUV:Get("Brake") and (Train.BUV:Get("DriveStrength") or 0) > 0
+		if drive or (self.EmerBrakeWork and emerRelease) then
+			self.VTBStep2Hold = false
+		else
+			local step2 = 1.5 + self.BrakeCylinderRegulationError + self.WeightLoadRatio * 0.4
+			EPMPressure = math.max(EPMPressure, step2)
+		end
 	end
 
 	if EPMPressure > PMPressure then

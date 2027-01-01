@@ -293,33 +293,32 @@ function TRAIN_SYSTEM:Think(dT)
 		end
 		local Train = self.Train
 		local closed = true
+		local autoReverse = Train.BUD.AutoReverse
+		local aodStage = Train.AODStage
 		for i=1,4 do
 			if self.Orientation then
 				local j = 5 - i
 				self:CState("Door"..i.."Closed", Train.BUD.RightDoorState[j] == 0)
 				self:CState("Door"..(i+4).."Closed", Train.BUD.LeftDoorState[j] == 0)
 				self:CState("Door"..i.."Stack", Train.BUD.RightDoorStucked[j])
-				self:CState("Door"..i.."Reverse", ((Train.BUD.AutoReverse or {})[j+4] or 9) < 4)
-				self:CState("Door"..(i+4).."Reverse", ((Train.BUD.AutoReverse or {})[j] or 9) < 4)
+				self:CState("Door"..i.."Reverse", (autoReverse and autoReverse[j+4] or 9) < 4)
+				self:CState("Door"..(i+4).."Reverse", (autoReverse and autoReverse[j] or 9) < 4)
 				self:CState("Door"..(i+4).."Stack", Train.BUD.LeftDoorStucked[j])
 			else
 				self:CState("Door"..i.."Closed", Train.BUD.LeftDoorState[i] == 0)
 				self:CState("Door"..(i+4).."Closed", Train.BUD.RightDoorState[i] == 0)
 				self:CState("Door"..i.."Stack", Train.BUD.LeftDoorStucked[i])
-				self:CState("Door"..i.."Reverse", ((Train.BUD.AutoReverse or {})[i] or 9) < 4)
-				self:CState("Door"..(i+4).."Reverse", ((Train.BUD.AutoReverse or {})[i+4] or 9) < 4)
+				self:CState("Door"..i.."Reverse", (autoReverse and autoReverse[i] or 9) < 4)
+				self:CState("Door"..(i+4).."Reverse", (autoReverse and autoReverse[i+4] or 9) < 4)
 				self:CState("Door"..(i+4).."Stack", Train.BUD.RightDoorStucked[i])
 			end
-			do
-				local j = self.Orientation and 5 - i or i
-				local aR = ((Train.AODStage or {})[2*(j-1)+1] or 0) >= 3
-				local aL = ((Train.AODStage or {})[2*(j-1)+2] or 0) >= 3
-				self:CState("Door"..i.."Aod", self.Orientation and aR or aL)
-				self:CState("Door"..(i+4).."Aod", self.Orientation and aL or aR)
-			end
+			local j = self.Orientation and 5 - i or i
+			local aR = (aodStage and aodStage[2*(j-1)+1] or 0) >= 3
+			local aL = (aodStage and aodStage[2*(j-1)+2] or 0) >= 3
+			self:CState("Door"..i.."Aod", self.Orientation and aR or aL)
+			self:CState("Door"..(i+4).."Aod", self.Orientation and aL or aR)
 			if closed and (Train.BUD.LeftDoorState[i] ~= 0 or Train.BUD.RightDoorState[i] ~= 0) then closed = false end
-			local aod = Train.AODStage or {}
-			if (aod[2*(i-1)+1] or 0) >= 3 or (aod[2*(i-1)+2] or 0) >= 3 then closed = false end
+			if (aodStage and (aodStage[2*(i-1)+1] or 0) >= 3) or (aodStage and (aodStage[2*(i-1)+2] or 0) >= 3) then closed = false end
 		end
 		local doorCtrl = Train:ReadTrainWire(69) <= 0
 		self:CState("DoorsClosed",closed and doorCtrl and ((not Train["80F2"] or Train["80F2"].Value > 0.5) or self.DisableDoors == 1))

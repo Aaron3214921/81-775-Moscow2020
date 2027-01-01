@@ -14,7 +14,34 @@ local function NWJSON(ent, key, def)
 end
 TRAIN_SYSTEM.DontAccelerateSimulation = true
 
+local root = "subway_announcers/775cik/spec_attention_"
+local messages = {
+	{"Поезд скоро отправится",root.."train_stop.mp3",6.35},
+	{"Осторожно, поезд отправляется",root.."train_depart.mp3",5.15},
+	{"Поезд дальше не идет...",root.."exit.mp3",3.43},
+	{"Двери закрываются Жен.",root.."doors_close_g.mp3",2.70},
+	{"Двери закрываются Муж.",root.."doors_close_m.mp3",2.67},
+	{"По техническим причинам",root.."tech.mp3",9.30},
+	{"Выход по ходу поезда","subway_trains/760/cis_evac_forward_romanova.wav",15.072},
+	{"Выход против хода поезда","subway_trains/760/cis_evac_back_romanova.wav",15.072},
+	{"Запись с микрофона 1"}, {"Запись с микрофона 2"}
+}
+local tabs = {"Звук","Яркость","Wi-Fi","БНТ","Сервис","ИС и МУГС","СВТ"}
+local bounds = {0,110,250,350,440,555,720,800}
+local settings = {
+	[1]={{"ЭКСТРЕННАЯ СВЯЗЬ","VolEmr"},{"ОБЪЯВЛЕНИЯ"},{"КАБИНА","VolCab"},
+		{"САЛОН СТОЯНКА","VolSS"},{"САЛОН ДВИЖЕНИЕ","VolSD"}},
+	[2]={[3]={"Яркость","Bright"}},
+	[4]={{"ЯРКОСТЬ ЭКО.",20},{"ЯРКОСТЬ НОРМ.",80},{"ДАТА И ВРЕМЯ","ShowTime",true},
+		{"ТЕМПЕРАТУРА","ShowThemp",true},{"ИНДИКАТОР СКОРОСТИ","ShowSpeed",true}},
+	[7]={[1]={"ЯРКОСТЬ ЭКО.",100},[3]={"ЯРКОСТЬ БИТ.",100},[5]={"ЯРКОСТЬ БИИМ.",100}}
+}
+local defaults = {VolEmr=87,VolCab=90,VolSS=50,VolSD=56,Bright=100,
+	ShowTime=true,ShowThemp=true,ShowSpeed=true,MsgPage=1,SetPage=1}
+local gradient = "models/metrostroi_train/81-775/mfdu/cikgradient"
+
 function TRAIN_SYSTEM:Initialize()
+	for k,v in pairs(defaults) do self[k]=v end
 	self.Train:LoadSystem("R_0","Relay","Switch",{bass = true})
 	self.Train:LoadSystem("R_GGO","Relay","Switch",{bass = true})
 	self.Train:LoadSystem("R_Direction","Relay","Switch",{bass = true})
@@ -45,6 +72,8 @@ function TRAIN_SYSTEM:Initialize()
 	self.VolumeSalon = 100
 	self.State = 0
 	self.Page = 1
+	self.IsLoop = false
+	self.SIsLoop = false
 	self.Route = math.random(1, 99)
 	self.TriggerNames = {
 		"R_Program1",
@@ -82,12 +111,12 @@ local function Rand(a,b)
 	return a+(b-a)*math.random()
 end
 
-local MESSAGES = {
-	{"Поезд скоро отправится", "C.spec_attention_train_depart"},
-	{"Поезд дальше не идёт"},
-	{"Побыстрее выходите из вагонов", "C.spec_attention_train_fast"},
-}
-local MSG_MIN_TIME = 0.5
+-- Editor positions only. Keep route IDs stable for CIK, BNT and map selection.
+local lineOrder = {1,2,3,4,5,6,12,13,7,8,9,14,15,16,17,18,19,20,21,22}
+Metrostroi.CIK775Order = lineOrder
+Metrostroi.CIK775Messages = messages
+local linePosition = {}
+for position,id in ipairs(lineOrder) do linePosition[id] = position end
 
 if SERVER then
 	if TURBOSTROI then return end
@@ -100,7 +129,7 @@ if SERVER then
 		end
 	end
 
-	function TRAIN_SYSTEM:RouteSetup(CahngePath)
+	function TRAIN_SYSTEM:RouteSetup(CahngePath,startStep)
 		if CahngePath then
 			self.Path = self.Path == 1 and 2 or 1
 		else
@@ -108,29 +137,41 @@ if SERVER then
 			self.FirstStation = self.SFirstStation
 			self.LastStation = self.SLastStation
 			self.Path = self.SPath
+			self.IsLoop = self.SIsLoop
 		end
-		self.Station = 1
-		self.StationSlide = 0
-		self.Arrived = true
+		self.Station = startStep or 1
+		self.StationSlide = math.max(0,self.Station-9)
+		self.Arrived = self.Station%2==1
 		self.Depaeted = false
 
 		self.Stations = {}
 		local map = {}
-		for i=1, #Metrostroi.ANNOUNCER_MAP_775[self.Line].stations do
+		local lineData = Metrostroi.ANNOUNCER_MAP_775[self.Line]
+		for i=1, #lineData.stations do
 			table.insert(map,i,i)
 		end
 		if self.Path == 2 then
 			map = table.Reverse(map)
 		end
-		for i=1, #map do
-			if i >= self.FirstStation and i <= self.LastStation then
-				if i == self.FirstStation then
-					table.insert(self.Stations,2,map[i])
-				elseif i == self.LastStation then
-					table.insert(self.Stations,map[i])
-				else
-					table.insert(self.Stations,map[i])
-					table.insert(self.Stations,map[i])
+
+		if self.IsLoop then
+			for i=1, #map do
+				table.insert(self.Stations, map[i])
+				table.insert(self.Stations, map[i])
+			end
+		else
+			for i=1, #map do
+				if i >= self.FirstStation and i <= self.LastStation then
+					if i == self.FirstStation then
+						-- Keep the first slot unused by the announcement cursor.
+                        self.Stations[1] = map[i]
+                        self.Stations[2] = map[i]
+					elseif i == self.LastStation then
+						table.insert(self.Stations,map[i])
+					else
+						table.insert(self.Stations,map[i])
+						table.insert(self.Stations,map[i])
+					end
 				end
 			end
 		end
@@ -140,6 +181,7 @@ if SERVER then
 		self.Train:CANWrite("CIK",self.Train:GetWagonNumber(),"BNT",nil,"First",self.FirstStation)
 		self.Train:CANWrite("CIK",self.Train:GetWagonNumber(),"BNT",nil,"Last",self.LastStation)
 		self.Train:CANWrite("CIK",self.Train:GetWagonNumber(),"BNT",nil,"Station",self.Station)
+		self.Train:CANWrite("CIK",self.Train:GetWagonNumber(),"BNT",nil,"IsLoop",self.IsLoop)
 		self.Train:CANWrite("CIK",self.Train:GetWagonNumber(),"BNT",nil,"Arrived",self.Arrived)
 		self.Train:CANWrite("CIK",self.Train:GetWagonNumber(),"BNT",nil,"Depaeted",self.Depaeted)
 	end
@@ -162,6 +204,133 @@ if SERVER then
 		self.StationSlide = math.Clamp(math.Round(frac*maxSlide), 0, maxSlide)
 	end
 
+	resource.AddFile("materials/"..gradient..".vmt")
+	resource.AddFile("materials/"..gradient..".vtf")
+	for i=1,6 do resource.AddFile("sound/"..messages[i][2]) end
+	util.AddNetworkString("775_CIK_mic")
+
+	local function playSpecial(self,id)
+		if self.OutLine or self.MsgTimer or self.AnnounceTimer or #self.Schedule > 0 then return end
+		local item = messages[id]
+		local path,duration = item[2],item[3]
+		if id >= 9 then
+			local owner = self.Train.Owner
+			if not IsValid(owner) or not owner:IsPlayer() then return end
+			local key = "metrostroi_775_mic"..(id-8).."rec"
+			local url = owner:GetInfo(key)
+			if not url:match("^https://[%w%.%-]+/[^%s]+$") or #url > 512 then return end
+			duration = math.Clamp(owner:GetInfoNum(key.."len",5),0.1,10)
+			net.Start("775_CIK_mic")
+			net.WriteEntity(self.Train)
+			net.WriteEntity(owner)
+			net.WriteString(url)
+			net.WriteFloat(duration)
+			net.SendPAS(self.Train:GetPos())
+			self.AnnounceTimer = CurTime()+duration
+		else
+			self.Schedule[1] = {path,duration}
+		end
+		self.MsgSel = id
+		self.MsgTimer = CurTime()+duration
+	end
+
+	-- Speedometer shortcuts use the same order and actions as the CIK editor.
+	function TRAIN_SYSTEM:SpeedMenuStart(mode)
+		if mode==2 then return linePosition[self.Line] or 1 end
+		if mode==4 then
+			local line=Metrostroi.ANNOUNCER_MAP_775[self.Line]
+			if self.IsLoop then return 1 end
+			return self.LastStation+((line.loop or line.Loop) and 1 or 0)
+		end
+		return 1
+	end
+
+	function TRAIN_SYSTEM:SpeedMenuApply(mode,index)
+		if self.State<=1 then return end
+		if mode==1 then
+			if messages[index] then playSpecial(self,index) end
+			return
+		end
+		local id=mode==2 and lineOrder[index] or self.Line
+		local line=Metrostroi.ANNOUNCER_MAP_775[id]
+		if not line or self.OutLine or self.MsgTimer then return end
+		local count=#line.stations
+		local loop=line.loop or line.Loop or false
+		local first,last,step=1,count,1
+		if mode==4 then
+			local whole=loop and index==1
+			last=whole and count or index-(loop and 1 or 0)
+			-- A CIK cursor counts arrival/departure events, not physical stops.
+			local current=self.FirstStation+math.floor((self.Station-1)/2)
+			if not whole and (last<=current or last>count) then return end
+			if whole then
+				step=(2*(self.FirstStation-1)+self.Station-1)%(2*count)+1
+			else
+				first=current
+				step=1+(self.Station-1)%2
+			end
+			loop=whole
+		elseif mode~=2 then return end
+		self.SLine=id
+		self.LinePage=math.floor((linePosition[id]-1)/11)
+		self.SFirstStation=first
+		self.SLastStation=last
+		self.SPath=self.Path
+		self.SIsLoop=loop
+		self:RouteSetup(false,step)
+		return true
+	end
+	local function touchMenu(self,x,y)
+		-- Match the 800-unit reference layout to the 840-unit sensor.
+		x = x*800/837.5
+		if self.State == 4 then
+			if y >= 430 and y <= 480 then
+				if x >= 100 and x <= 380 then self.MsgPage=1 end
+				if x >= 430 and x <= 700 then self.MsgPage=2 end
+				return
+			end
+			local n = math.floor((y-74)/72)
+			if n>=0 and n<5 and y<=124+72*n and x>=10 and x<=(self.MsgPage==1 and 612 or 444) then
+				playSpecial(self,n+1+5*(self.MsgPage-1))
+			end
+			return
+		end
+		if y>=435 and y<=480 then
+			for i=1,#tabs do
+				if settings[i] and x>=bounds[i] and x<bounds[i+1] then self.SetPage=i end
+			end
+			return
+		end
+		local row=math.floor((y-75)/75)+1
+		local item=settings[self.SetPage][row]
+		if not item or y>125+75*(row-1) or type(item[2])~="string" then return end
+		local key=item[2]
+		if item[3] then
+			if x>=725 and x<=775 then self[key]=not self[key] end
+		elseif x>=424 and x<=800 then
+			self[key]=math.Clamp(math.floor((x-450)/3+0.5),1,100)
+		end
+	end
+
+	local function syncSettings(self,train)
+		for key,default in pairs(defaults) do
+			if type(default)=="boolean" then train:SetNW2Bool("CIK:"..key,self[key])
+			else train:SetNW2Int("CIK:"..key,self[key]) end
+		end
+		if self.State<=1 then self.LastBNT=nil return end
+		local moving=math.abs((train.BUD and train.BUD.Speed) or train.Speed or 0)>3
+		local vol=moving and self.VolSD or self.VolSS
+		local count=#train.WagonList
+		if not self.LastBNT or self.LastBNT.count~=count then self.LastBNT={count=count} end
+		for _,key in ipairs({"ShowTime","ShowSpeed","ShowThemp","Volume"}) do
+			local v=key=="Volume" and vol or self[key]
+			if self.LastBNT[key]~=v then
+				train:CANWrite("CIK",train:GetWagonNumber(),"BNT",nil,key,v)
+				self.LastBNT[key]=v
+			end
+		end
+	end
+
 	function TRAIN_SYSTEM:Touch(value,x,y)
 		if not value then self.SliderDrag = false return end
 		if self.State > 1 then
@@ -171,26 +340,10 @@ if SERVER then
 			if inrange(x, y, 170, 4, 470, 56) then
 				self.State = 3
 			end
-			if inrange(x, y, 480, 4, 700, 56) then
-				self.State = 4
-			end
+			if inrange(x, y, 470, 4, 690, 56) then self.State=4 end
+			if inrange(x, y, 690, 4, 840, 56) then self.State=5 end
 		end
-		if self.State == 4 then
-			if not self.MsgTimer and inrange(x, y, 0, 105, 840, 105+35*#MESSAGES) then
-				local k = math.floor((y-105)/35)+1
-				if MESSAGES[k] then self.MsgSel = k end
-			end
-			if self.MsgSel > 0 and not self.MsgTimer and inrange(x, y, 270, 440, 819, 478) then
-				local m = MESSAGES[self.MsgSel]
-				local dur = MSG_MIN_TIME
-				if m and m[2] then
-					local snd = Metrostroi.ANNOUNCER_MAP_775.Sounds[string.sub(m[2],3)]
-					if snd and snd[2] then dur = math.max(dur,snd[2]) end
-					self:AnnQueue(m[2])
-				end
-				self.MsgTimer = CurTime() + dur
-			end
-		end
+		if self.State==4 or self.State==5 then touchMenu(self,x,y) return end
 		if self.State == 2 then
 			if inrange(x, y, 417, 174, 795, 507) then
 				self.Station = math.floor((y-174)/37)+1+self.StationSlide
@@ -209,19 +362,45 @@ if SERVER then
 			end
 		end
 		if self.State == 3 then
-			if inrange(x, y, 0, 105, 278, 430) then
-				local s = math.floor((y-105)/30)+1
+			if inrange(x,y,0,65,278,104) then
+                self.LinePage = ((self.LinePage or 0)+1) % math.ceil(#lineOrder/11)
+                return
+            end
+            if inrange(x, y, 0, 105, 278, 430) then
+				local s = lineOrder[math.floor((y-105)/30)+1 + 11*(self.LinePage or 0)]
 				if not Metrostroi.ANNOUNCER_MAP_775[s] then return end
 				self.SLine = s
-				self.SLastStation = #Metrostroi.ANNOUNCER_MAP_775[self.SLine].stations
+				self.SFirstStation = 1
+				local lineData = Metrostroi.ANNOUNCER_MAP_775[self.SLine]
+				self.SLastStation = lineData and #lineData.stations or 1
+				if lineData and (lineData.loop or lineData.Loop) then
+					self.SIsLoop = true
+				else
+					self.SIsLoop = false
+				end
 			end
 			if inrange(x, y, 279, 105, 559, 430) then
+				local count = Metrostroi.ANNOUNCER_MAP_775[self.SLine] and #Metrostroi.ANNOUNCER_MAP_775[self.SLine].stations or 0
 				local s = math.floor((y-105)/30)+1
-				if self.SLastStation > s then self.SFirstStation = s end
+				if s <= count and self.SLastStation > s then self.SFirstStation = s end
 			end
 			if inrange(x, y, 560, 105, 840, 430) then
+				local lineData = Metrostroi.ANNOUNCER_MAP_775[self.SLine]
+				local count = lineData and #lineData.stations or 0
+				local hasLoop = lineData and (lineData.loop or lineData.Loop)
 				local s = math.floor((y-105)/30)+1
-				if self.SFirstStation < s and s <= #Metrostroi.ANNOUNCER_MAP_775[self.SLine].stations then self.SLastStation = s end
+				if hasLoop and s == 1 then
+					self.SIsLoop = not self.SIsLoop
+				elseif hasLoop and s > 1 then
+					local stIdx = s - 1
+					if stIdx <= count and self.SFirstStation < stIdx then
+						self.SLastStation = stIdx
+						self.SIsLoop = false
+					end
+				elseif not hasLoop and s <= count and self.SFirstStation < s then
+					self.SLastStation = s
+					self.SIsLoop = false
+				end
 			end
 			if inrange(x, y, 4, 434, 127, 486) then
 				self.SPath = 1
@@ -248,10 +427,31 @@ if SERVER then
     		["gm_metro_nekrasovskaya_line_v6"] = 6,
 		}
 		local map = game.GetMap()
-		self.SLine = Maps[map] or 7
+		local aliases = {gm_metro_krl=2, kalinin=4, gm_metro_mosldl=5, nekrasovka=6}
+        local selected = Maps[map]
+        if not selected then
+            for i,line in ipairs(Metrostroi.ANNOUNCER_MAP_775) do
+                if line.map and map:find(line.map,1,true) then selected=i break end
+            end
+        end
+        if not selected then
+            for key,id in pairs(aliases) do
+                if map:find(key,1,true) then selected=id break end
+            end
+        end
+        self.SLine = selected or 7
+        self.LinePage = math.floor(((linePosition[self.SLine] or 1)-1)/11)
 		self.SFirstStation = 1
-		self.SLastStation = table.maxn(Metrostroi.ANNOUNCER_MAP_775[self.SLine].stations)
+		local lineData = Metrostroi.ANNOUNCER_MAP_775[self.SLine]
+		self.SLastStation = lineData and #lineData.stations or 1
 		self.SPath = 1
+		if lineData and (lineData.loop or lineData.Loop) then
+			self.SIsLoop = true
+			self.IsLoop = true
+		else
+			self.SIsLoop = false
+			self.IsLoop = false
+		end
 		self:RouteSetup()
 	end
 	function TRAIN_SYSTEM:RemoveMaps()
@@ -273,6 +473,11 @@ if SERVER then
 	util.AddNetworkString("metrostroi_announcer_775")
 
 	function TRAIN_SYSTEM:Reset()
+		if self.MsgTimer then
+			self.MsgTimer=nil
+			self.MsgSel=0
+			self.AnnounceTimer=nil
+		end
 		if #self.Schedule > 0 then
 			self.Schedule = {}
 			self.AnnounceTimer = nil
@@ -282,7 +487,7 @@ if SERVER then
 	end
 	function TRAIN_SYSTEM:WriteMessage(msg)
 		for i = 1, #self.Train.WagonList do
-			net.Start("metrostroi_announcer_775", true)
+			net.Start("metrostroi_announcer_775", not self.MsgTimer)
 				local train = self.Train.WagonList[i]
 				net.WriteEntity(train)
 				net.WriteString(msg)
@@ -297,16 +502,22 @@ if SERVER then
 			if self.OutLine then return end
 			local tbl = v[1] == "C" and Metrostroi.ANNOUNCER_MAP_775.Sounds or v[1] == "S" and Metrostroi.ANNOUNCER_MAP_775[self.Line].stations[tonumber(v[2])].snd or false
 			if not tbl then goto cont end
-			local sndz
+			local snd
 			if v[1] == "S" then
-				snd = tbl[tonumber(v[3])][tonumber(v[4])]
-				self.OutLine = true
+				local p = tonumber(v[3])
+				local a = tonumber(v[4])
+				snd = tbl[p] and tbl[p][a]
+				if not snd and self.IsLoop then
+					local altP = p == 1 and 2 or 1
+					snd = tbl[altP] and tbl[altP][a]
+				end
+				if snd then self.OutLine = true end
 			else
 				snd = tbl[v[2]]
 			end
-			if v~=-2 then
+			if snd and v~=-2 then
 				table.insert(self.Schedule, snd)
-			else
+			elseif v == -2 then
 				self:Reset()
 			end
 			::cont::
@@ -336,13 +547,21 @@ if SERVER then
 		end
 		while #self.Schedule > 0 and (not self.AnnounceTimer or CurTime() - self.AnnounceTimer > 0) do
 			local tbl = table.remove(self.Schedule, 1)
-			self:WriteMessage(tbl[1])
-			self.AnnounceTimer = CurTime() + tbl[2]
+			if type(tbl) == "number" then
+                self.AnnounceTimer = CurTime() + tbl
+            else
+                self:WriteMessage(tbl[1])
+                self.AnnounceTimer = CurTime() + tbl[2]
+            end
 		end
 		if #self.Schedule == 0 and self.AnnounceTimer and CurTime() - self.AnnounceTimer > 0 then
 			self.AnnounceTimer = nil
 			if self.OutLine then
-				self.Station = self.Station < #self.Stations-1 and self.Station + 1 or self.Station
+				if self.IsLoop then
+					self.Station = (self.Station % #self.Stations) + 1
+				else
+					self.Station = self.Station < #self.Stations-1 and self.Station + 1 or self.Station
+				end
 				self.OutLine = false
 			end
 		end
@@ -397,7 +616,24 @@ if SERVER then
 	function TRAIN_SYSTEM:Trigger(name,value)
 		if self.State > 1 then
 			if (name:find("R_Program1")) and value then
-				local s = table.concat({"S",self.Stations[self.Station+1],self.Path,(self.Station+1)%2+1},".")
+				if self.MsgTimer then return end
+				local nextIdx = self.Station + 1
+				if self.IsLoop and nextIdx > #self.Stations then
+					nextIdx = 1
+				end
+				local stId = self.Stations[nextIdx]
+				if not stId then return end
+                local clips = Metrostroi.ANNOUNCER_MAP_775[self.Line].stations[stId].announcements
+                if clips then
+                    if self.OutLine or TURBOSTROI then return end
+                    local phase = self.Station%2 == 1 and "dep" or "arr"
+                    if phase == "arr" and not self.IsLoop and nextIdx == #self.Stations then phase="final" end
+                    local sequence = clips[self.Path][phase]
+                    for _,clip in ipairs(sequence) do table.insert(self.Schedule,clip) end
+                    self.OutLine = #sequence > 0
+                    return
+                end
+                local s = table.concat({"S",stId,self.Path,(nextIdx)%2+1},".")
 				self:AnnQueue(s)
 			end
 			if (name:find("R_0")) and value then
@@ -482,16 +718,17 @@ if SERVER then
 		Train:SetNW2Int("CIK:LastStation",self.LastStation)
 		Train:SetNW2Int("CIK:Path",self.Path)
 		Train:SetNW2Int("CIK:SLine",self.SLine)
+        Train:SetNW2Int("CIK:LinePage",self.LinePage or 0)
 		Train:SetNW2Int("CIK:SFirstStation",self.SFirstStation)
 		Train:SetNW2Int("CIK:SLastStation",self.SLastStation)
+		Train:SetNW2Bool("CIK:SIsLoop",self.SIsLoop)
+		Train:SetNW2Bool("CIK:IsLoop",self.IsLoop)
 		Train:SetNW2Int("CIK:SPath",self.SPath)
-		if self.MsgTimer and CurTime() >= self.MsgTimer then
-			self.MsgTimer = nil
-			self.MsgSel = 0
-			if self.State == 4 then self.State = 2 end
+		if self.MsgTimer and CurTime()>=self.MsgTimer then
+			self.MsgTimer=nil
+			self.MsgSel=0
 		end
-		Train:SetNW2Bool("CIK:MsgFlash",self.MsgTimer ~= nil)
-		Train:SetNW2Int("CIK:Msg",self.MsgSel)
+		syncSettings(self,Train)
 		Train:SetNW2Int("CIK:StationSlide",self.StationSlide)
 		Train:SetNW2Bool("CIK:Power",self.Power)
 		Train:SetNW2Int("RouteNumber",self.Route)
@@ -542,12 +779,13 @@ else
 		Metrostroi.DrawLine(2,130,		scr_w-3,130,Color(0,150,225),3)
 		Metrostroi.DrawLine(2,130+64,	scr_w-3,130+64,Color(0,150,225),3)
 		Metrostroi.DrawLine(2,130+128,	scr_w-3,130+128,Color(0,150,225),3)
+		local wagInfo = NWJSON(Train, "C:MFDU:Wagons", "[]") or {}
 		for i = 0, 8 do
 			if i == 1 or i == 8 then
 				Metrostroi.DrawLine(4+x*i-x/2,130,4+x*i-x/2,130+64,Color(0,150,225),3)
 			end
 			Metrostroi.DrawLine(4+x*i,130,4+x*i,130+128,Color(0,150,225),3)
-			local Wagons = Train:GetNW2Int('C:MFDU:ID'..i+1,0)
+			local Wagons = (wagInfo[i+1] and wagInfo[i+1].ID) or Train:GetNW2Int('C:MFDU:ID'..i+1,0)
 			draw.SimpleText(Format("%05d",Wagons),"Metrostroi_775_Calibri40",4+x*i+x/2,226,Color(200,200,200),1,1)
 		end
 	end
@@ -569,9 +807,17 @@ else
 			DrawBox(scr_w/2,350+y*(station-1)-y*stsl,scr_w/2-84,y,Color(225,225,0))
 		end
 		local cnt = table.maxn(stationsTBL)
-		for i = 1, math.min(10,cnt-1,cnt-stsl-1) do
-			local dep = tobool(stsl%2) and (not tobool(i%2)and "отпр." or "") or (tobool(i%2) and "отпр." or "")
-			draw.SimpleText(Format("%s %s",stations[stationsTBL[i+1+stsl]].name,dep),"Metrostroi_775_Calibri40",scr_w/2+10,350+y*(i-1)+y/2,Color(255,255,255),0,1)
+		local limit = isLoop and math.min(10, cnt - stsl) or math.min(10, cnt - 1, cnt - stsl - 1)
+		for i = 1, limit do
+			local targetIdx = i + 1 + stsl
+			if isLoop and targetIdx > cnt then
+				targetIdx = ((targetIdx - 1) % cnt) + 1
+			end
+			local stInfo = stations[stationsTBL[targetIdx]]
+			if stInfo then
+				local dep = tobool(stsl%2) and (not tobool(i%2)and "отпр." or "") or (tobool(i%2) and "отпр." or "")
+				draw.SimpleText(Format("%s %s",stInfo.name,dep),"Metrostroi_775_Calibri40",scr_w/2+10,350+y*(i-1)+y/2,Color(255,255,255),0,1)
+			end
 		end
 		DrawBox(0,270,scr_w/2-4,80,Color(0,150,225))
 		DrawBox(scr_w/2,270,scr_w/2,80,Color(0,150,225))
@@ -580,14 +826,18 @@ else
 		Metrostroi.DrawRectOutline(2,350,scr_w/2-2,200,Color(0,150,225),4)
 		Metrostroi.DrawRectOutline(2,630,scr_w/2-2,110,Color(0,150,225),4)
 		Metrostroi.DrawRectOutline(2,820,scr_w/2-2,204,Color(0,150,225),4)
-		draw.SimpleText("ЛИНИЯ",			"Metrostroi_775_Calibri40",	scr_w/4,270+40,Color(0,0,0),1,1)
+		local page = Train:GetNW2Int("CIK:LinePage",0)
+        local offset = page*11
+        local title = string.format("ЛИНИЯ   %d/%d   >>",page+1,math.ceil(#lineOrder/11))
+        draw.SimpleText(title,			"Metrostroi_775_Calibri40",	scr_w/4,270+40,Color(0,0,0),1,1)
 		draw.SimpleText("СТАНЦИЯ",			"Metrostroi_775_Calibri40",	scr_w/1.34,270+40,Color(0,0,0),1,1)
 		draw.SimpleText("ПУТЬ",				"Metrostroi_775_Calibri40",	scr_w/4,550+40,Color(0,0,0),1,1)
 		draw.SimpleText("СТАНЦИЯ ОБОРОТА",	"Metrostroi_775_Calibri40",	scr_w/4,740+40,Color(0,0,0),1,1)
 
-		draw.SimpleText(Metrostroi.ANNOUNCER_MAP_775[Line].name,"Metrostroi_775_Calibri40",scr_w/2-20,350+100,Color(255,255,255),2,1)
+		local isLoop = Train:GetNW2Bool("CIK:IsLoop",false)
+		draw.SimpleText(Metrostroi.ANNOUNCER_MAP_775[Line] and Metrostroi.ANNOUNCER_MAP_775[Line].name or "","Metrostroi_775_Calibri40",scr_w/2-20,350+100,Color(255,255,255),2,1)
 		draw.SimpleText(path,									"Metrostroi_775_Calibri40",scr_w/2-20,630+55,Color(255,255,255),2,1)
-		draw.SimpleText(stations[lss].name,						"Metrostroi_775_Calibri40",scr_w/2-20,820+102,Color(255,255,255),2,1)
+		draw.SimpleText(isLoop and "КОЛЬЦЕВОЙ" or (stations[lss] and stations[lss].name or ""),	"Metrostroi_775_Calibri40",scr_w/2-20,820+102,Color(255,255,255),2,1)
 
 		Metrostroi.DrawRectOutline(scr_w-80,355,75,75,Color(150,150,150),4)
 		Metrostroi.DrawRectOutline(scr_w-80,355+80,75,scr_h-355-160-6,Color(150,150,150),4)
@@ -600,22 +850,72 @@ else
 		DrawBox(scr_w-80+6,355+80+6+(inner-thumbH)*frac,75-12,thumbH,Color(255,255,255))
 	end
 
-	local function Msgs(Train)
-		local sel = Train:GetNW2Int("CIK:Msg",0)
-		DrawBox(0,130,scr_w,80,Color(0,150,225))
-		draw.SimpleText("СООБЩЕНИЯ","Metrostroi_775_Calibri40",scr_w/2,170,Color(0,0,0),1,1)
-		for k, m in ipairs(MESSAGES) do
-			local y = 210+70*(k-1)
-			if k == sel then DrawBox(0,y,scr_w,70,Color(225,225,0)) end
-			draw.SimpleText(m[1],"Metrostroi_775_Calibri38",20,y+35,k == sel and Color(0,0,0) or Color(255,255,255),0,1)
-			DrawBox(0,y+68,scr_w,2,Color(0,150,225))
+	local blue,ink,white = Color(0,150,225),Color(0,0,15),Color(255,255,255)
+	local active,plain = Color(150,150,0),Color(200,200,200)
+	local grad = surface.GetTextureID(gradient)
+	local sx=scr_w/800
+	local function box(x,y,w,h,c) DrawBox(x*sx,y*2,w*sx,h*2,c) end
+	local function label(str,x,y,c,align)
+		draw.SimpleText(str,"Metrostroi_775_Calibri40",x*sx,y*2,c or ink,align or 1,1)
+	end
+	local function footer()
+		surface.SetTexture(grad)
+		surface.SetDrawColor(white)
+		surface.DrawTexturedRectUV(0,860,scr_w,100,0,1,1,0)
+	end
+	local function Msgs(train)
+		local first=train:GetNW2Int("CIK:MsgPage",1)==1
+		local edge=first and 612 or 444
+		for n=0,4 do
+			local id=n+(first and 1 or 6)
+			local y=74+n*72
+			box(10,y,edge-10,50,blue)
+			label(messages[id][1],edge-56,y+25,ink,2)
+			local x=edge-24
+			for j=0,9 do box(x-6+j,y+15+j,1,20-2*j,ink) end
+			box(edge+8,y,120,50,blue)
+			label("ПОВТОР",edge+68,y+25)
+			box(edge+128,y,50,50,white)
+			box(edge+143,y+15,20,20,ink)
+			if id>=9 then
+				box(630,y,160,50,blue)
+				label("ЗАПИСЬ",686,y+25)
+				draw.RoundedBox(20,760*sx-20,2*y+30,40,40,ink)
+			end
 		end
-		Metrostroi.DrawRectOutline(2,210,scr_w-4,70*#MESSAGES,Color(0,150,225),4)
-		if sel > 0 then
-			local flash = Train:GetNW2Bool("CIK:MsgFlash",false)
-			DrawBox(540,880,1100,80,flash and Color(225,225,0) or Color(0,0,130))
-			Metrostroi.DrawRectOutline(540,880,1100,80,Color(200,200,200),3)
-			draw.SimpleText("ВОСПРОИЗВЕСТИ","Metrostroi_775_Calibri38",540+550,915,flash and Color(0,0,0) or Color(200,200,200),1,1)
+		footer()
+		label("Страница 1",228,455,first and active or plain)
+		label("Страница 2",552,455,first and plain or active)
+	end
+	local function Settings(train)
+		local page=train:GetNW2Int("CIK:SetPage",1)
+		for i,item in pairs(settings[page] or settings[1]) do
+			local y=75+75*(i-1)
+			local key=item[2]
+			if item[3] then
+				box(10,y,765,50,blue)
+				label(item[1],720,y+24,ink,2)
+				box(737,y+12,26,26,white)
+				box(740,y+15,20,20,blue)
+				if train:GetNW2Bool("CIK:"..key,true) then box(744,y+19,12,12,white) end
+			elseif key then
+				local v=type(key)=="number" and key or train:GetNW2Int("CIK:"..key,defaults[key])
+				box(10,y,315,50,blue)
+				label(item[1],167,y+23)
+				Metrostroi.DrawRectOutline(325*sx,y*2,100*sx,100,blue,3)
+				label(v.."%",375,y+23,Color(225,225,0))
+				box(425,y,350,50,Color(80,80,80))
+				box(425,y,3*v,50,blue)
+				box(425+3*v,y,50,50,Color(155,155,155))
+				Metrostroi.DrawRectOutline((425+3*v)*sx,y*2,50*sx,100,Color(100,100,100),4)
+			else
+				box(10,y,765,50,blue)
+				label(item[1],410,y+23)
+			end
+		end
+		footer()
+		for i,name in ipairs(tabs) do
+			label(name,(bounds[i]+bounds[i+1])/2,455,i==page and active or settings[i] and plain or Color(0,0,255))
 		end
 	end
 
@@ -625,22 +925,36 @@ else
 		local lss =	Train:GetNW2Int("CIK:SLastStation",8)
 		local path = Train:GetNW2Int("CIK:SPath",1)
 
+		local sisLoop = Train:GetNW2Bool("CIK:SIsLoop",false)
+		local lineInfo = Metrostroi.ANNOUNCER_MAP_775[Line]
+		local hasLoop = lineInfo and (lineInfo.loop or lineInfo.Loop)
+
 		DrawBox(0,130,scr_w/3-2,80,Color(0,150,225))
 		DrawBox(scr_w/3+2,130,scr_w/3-2,80,Color(0,150,225))
 		DrawBox(scr_w/1.5+5,130,scr_w/3-2,80,Color(0,150,225))
-		draw.SimpleText("ЛИНИЯ","Metrostroi_775_Calibri35",scr_w/3/2,170,Color(0,0,0),1,1)
+		local page = Train:GetNW2Int("CIK:LinePage",0)
+        local offset = page*11
+        local title = string.format("ЛИНИЯ   %d/%d   >>",page+1,math.ceil(#lineOrder/11))
+        draw.SimpleText(title,"Metrostroi_775_Calibri35",scr_w/3/2,170,Color(0,0,0),1,1)
 		draw.SimpleText("НАЧАЛО МАРШРУТА","Metrostroi_775_Calibri35",scr_w/2,170,Color(0,0,0),1,1)
 		draw.SimpleText("СТАНЦИЯ ОБОРОТА","Metrostroi_775_Calibri35",scr_w/1.2,170,Color(0,0,0),1,1)
-		DrawBox(0,210+60*(Line-1),scr_w/3,60,Color(225,225,0))
+		local pos = linePosition[Line]
+		if pos and pos > offset and pos <= offset+11 then DrawBox(0,210+60*(pos-offset-1),scr_w/3,60,Color(225,225,0)) end
 		DrawBox(scr_w/3,210+60*(fss-1),scr_w/3,60,Color(225,225,0))
-		DrawBox(scr_w/1.5+2,210+60*(lss-1),scr_w/3,60,Color(225,225,0))
+		if sisLoop then
+			DrawBox(scr_w/1.5+2,210,scr_w/3,60,Color(225,225,0))
+		else
+			DrawBox(scr_w/1.5+2,210+60*((hasLoop and lss or (lss-1))),scr_w/3,60,Color(225,225,0))
+		end
 		Metrostroi.DrawLine(scr_w/3,210,scr_w/3,210+650,Color(0,150,225),4)
 		Metrostroi.DrawLine(scr_w/1.5+3,210,scr_w/1.5+3,210+650,Color(0,150,225),4)
 
-		for k, v in pairs(Metrostroi.ANNOUNCER_MAP_775) do
-			if type(k) ~= "number" then goto cont2 end
-			draw.SimpleText(v.name,"Metrostroi_775_Calibri38",10,235+60*(k-1),k == Line and Color(0,0,0) or Color(255,255,255),0,1)
-			::cont2::
+		for row = 1,11 do
+			local id = lineOrder[offset+row]
+			local v = Metrostroi.ANNOUNCER_MAP_775[id]
+			if v then
+				draw.SimpleText(v.name,"Metrostroi_775_Calibri38",10,235+60*(row-1),id == Line and Color(0,0,0) or Color(255,255,255),0,1)
+			end
 		end
 
 		local stations = path == 2 and table.Reverse(Metrostroi.ANNOUNCER_MAP_775[Line].stations) or Metrostroi.ANNOUNCER_MAP_775[Line].stations
@@ -649,8 +963,15 @@ else
 			draw.SimpleText(v.name,"Metrostroi_775_Calibri38",scr_w/3+10,235+60*(k-1),k == fss and Color(0,0,0) or Color(255,255,255),0,1)
 		end
 
-		for k, v in pairs(stations) do
-			draw.SimpleText(v.name,"Metrostroi_775_Calibri38",scr_w/1.5+10,235+60*(k-1),k == lss and Color(0,0,0) or Color(255,255,255),0,1)
+		if hasLoop then
+			draw.SimpleText("КОЛЬЦЕВОЙ","Metrostroi_775_Calibri38",scr_w/1.5+10,235,sisLoop and Color(0,0,0) or Color(255,255,0),0,1)
+			for k, v in pairs(stations) do
+				draw.SimpleText(v.name,"Metrostroi_775_Calibri38",scr_w/1.5+10,235+60*k,not sisLoop and k == lss and Color(0,0,0) or Color(255,255,255),0,1)
+			end
+		else
+			for k, v in pairs(stations) do
+				draw.SimpleText(v.name,"Metrostroi_775_Calibri38",scr_w/1.5+10,235+60*(k-1),k == lss and Color(0,0,0) or Color(255,255,255),0,1)
+			end
 		end
 
 		DrawBox(10,870,240,100,path == 1 and Color(0,150,225) or Color(150,150,150))
@@ -710,14 +1031,10 @@ else
 		if state == 4 then
 			Msgs(Train)
 		end
-		if state == 5 then
-			if page == 1 then
-				SoundSet(Train)
-			end
-			if page == 5 then
-				Service(Train)
-			end
-			LowerBtns(page)
+		if state == 5 then Settings(Train) end
+		if state>0 then
+			local dark=(100-Train:GetNW2Int("CIK:Bright",100))*2.5
+			if dark>0 then DrawBox(0,0,scr_w,scr_h,Color(0,0,0,dark)) end
 		end
 	end
 

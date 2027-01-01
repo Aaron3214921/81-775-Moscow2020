@@ -2197,6 +2197,10 @@ function ENT:Initialize()
 	self.BNTScr7 = self.BNTScr5
 	self.BNTScr8 = self.BNTScr5
 	self.SCREEN = self:CreateRT("717SCREEN",1080,676)
+	self.DoorStates = {}
+	self.DoorLoopStates = {}
+	self.DoorPrev = {}
+	self.DoorMoveT = {}
 	self.ReleasedPdT = 0
 	self.PreviousRingState = false
 	self.PreviousCompressorState = false
@@ -2554,6 +2558,8 @@ local function SetLedMat(ent, slot, mat)
 		ent:SetSubMaterial(slot, mat)
 	end
 end
+local ZERO_VEC = Vector(0, 0, 0)
+local ZERO_ANG = Angle(0, 0, 0)
 local propNameCache = setmetatable({}, {__mode = "k"})
 local function PropNames(props, id, match)
 	local cache = propNameCache[props]
@@ -2754,36 +2760,34 @@ end
 		end
 	end
 	self:UpdateSalonEndLights(salonOn, salonPow)
-	do
-		local doorLight = self:GetPackedBool("DoorLightL") or self:GetPackedBool("DoorLightR")
-		for _,n in ipairs(PropNames(self.ClientProps,"intlight",IsIntLightProp)) do
-			local e = self.ClientEnts[n]
-			if IsValid(e) then
-				local lit
-				if n:find("doors") then lit = doorLight else lit = salonOn end
-				lit = lit and true or false
-				if e.IntLightLit ~= lit then
-					e.IntLightLit = lit
-					e:SetColor(lit and INT_LIGHT_ON or INT_LIGHT_OFF)
-				end
+
+	local doorLight = self:GetPackedBool("DoorLightL") or self:GetPackedBool("DoorLightR")
+	for _,n in ipairs(PropNames(self.ClientProps,"intlight",IsIntLightProp)) do
+		local e = self.ClientEnts[n]
+		if IsValid(e) then
+			local lit
+			if n:find("doors") then lit = doorLight else lit = salonOn end
+			lit = lit and true or false
+			if e.IntLightLit ~= lit then
+				e.IntLightLit = lit
+				e:SetColor(lit and INT_LIGHT_ON or INT_LIGHT_OFF)
 			end
 		end
 	end
 
-	do
-		local cv = self:Animate("K35ClosetVal", self:GetPackedBool("K35Closet") and 1 or 0, 0, 1, 2, 0.5)
-		self:PlayDoorSound(cv > 0, "door_add_1")
-		local de = self.ClientEnts["K35Door"]
-		if IsValid(de) then
-			de:SetPos(self:LocalToWorld(K35_HINGE))
-			de:SetAngles(self:LocalToWorldAngles(Angle(0, -K35_OPEN * cv, 0)))
-		end
-		self:HidePanel("K35Closet", cv > 0)
-		self:HidePanel("K35ClosetOp", cv < 1)
-		self:HidePanel("K35", cv == 0)
-		self:ShowHide("K35", cv > 0)
-		self:Animate("K35", self:GetPackedBool("K35") and 0 or 1, 0, 1, 32, 0.5)
+	local cv = self:Animate("K35ClosetVal", self:GetPackedBool("K35Closet") and 1 or 0, 0, 1, 2, 0.5)
+	self:PlayDoorSound(cv > 0, "door_add_1")
+	local de = self.ClientEnts["K35Door"]
+	if IsValid(de) then
+		de:SetPos(self:LocalToWorld(K35_HINGE))
+		de:SetAngles(self:LocalToWorldAngles(Angle(0, -K35_OPEN * cv, 0)))
 	end
+	self:HidePanel("K35Closet", cv > 0)
+	self:HidePanel("K35ClosetOp", cv < 1)
+	self:HidePanel("K35", cv == 0)
+	self:ShowHide("K35", cv > 0)
+	self:Animate("K35", self:GetPackedBool("K35") and 0 or 1, 0, 1, 32, 0.5)
+
 	local rightDoor = self:UpdateDoor("CabinDoorRight", "CabinRightDoor")
 	self:UpdateDoor("CabinDoorLeft", "CabinLeftDoor")
 	for _, nm in ipairs(CAB_DOOR_PARTS) do
@@ -2801,15 +2805,14 @@ end
 			de.NoGlareSet = true
 		end
 	end
-	do
-		for _, pr in ipairs(CAB_DOOR_GLASS) do
-			local lg, ld = self.ClientEnts[pr[1]], self.ClientEnts[pr[2]]
-			if IsValid(lg) and IsValid(ld) and lg:GetParent() ~= ld then
-				lg:SetParent(ld)
-				lg:AddEffects(EF_BONEMERGE)
-				lg:SetLocalPos(Vector(0, 0, 0))
-				lg:SetLocalAngles(Angle(0, 0, 0))
-			end
+
+	for _, pr in ipairs(CAB_DOOR_GLASS) do
+		local lg, ld = self.ClientEnts[pr[1]], self.ClientEnts[pr[2]]
+		if IsValid(lg) and IsValid(ld) and lg:GetParent() ~= ld then
+			lg:SetParent(ld)
+			lg:AddEffects(EF_BONEMERGE)
+			lg:SetLocalPos(ZERO_VEC)
+			lg:SetLocalAngles(ZERO_ANG)
 		end
 	end
 	self:UpdateDoor("PassengerDoor", "CabinPassDoor", rightDoor.target and 0.7 or nil)
@@ -2868,11 +2871,7 @@ end
 	self:Animate("kran_k40", self:GetPackedBool("K40") and 0 or 1, 0, 1, 16, 0.5)
 	self:Animate("kran_k31", self:GetPackedBool("K31") and 0 or 1, 0, 1, 16, 0.5)
 	self:Animate("kran_k41", self:GetPackedBool("K41") and 0 or 1, 0, 1, 16, 0.5)
-if not self.DoorStates then self.DoorStates = {} end
-if not self.DoorLoopStates then self.DoorLoopStates = {} end
-if not self.DoorPrev then self.DoorPrev = {} self.DoorMoveT = {} end
 
-do
 	local ecranMat = (self:GetNW2Bool("BNT:Active") == true and self:GetNW2Int("TV:Power",0) > 0) and "models/metrostroi_train/81-775/775_ecran.vtf" or "models/metrostroi_train/81-775/775_ecranoff.vtf"
 	for _, k in ipairs(ECRAN_KEYS) do
 		local e = self.ClientEnts[k]
@@ -2881,9 +2880,7 @@ do
 			e:SetMaterial(ecranMat)
 		end
 	end
-end
 
-do
 	local now = CurTime()
 	local blinkOn = now%0.5 > 0.25
 	local depart123 = self:GetNW2Bool("Depart123")
@@ -2939,11 +2936,11 @@ do
 				mat = blinkOn and DOOR_LED_RED or DOOR_LED_OFF
 			elseif isDoorOpen and speed < 2.5 and not isAlarmActive and not depart123 then
 				mat = DOOR_LED_GREEN
-			elseif not doorMoving and speed < 2.5 then
+			elseif not doorMoving and speed < 2.5 and depaeted then
 				mat = DOOR_LED_RED
+			elseif doorMoving then
+				mat = blink and DOOR_LED_RED or DOOR_LED_OFF
 			elseif not doorMoving and not depaeted and speed < 2.5 then
-				mat = DOOR_LED_RED
-			elseif blink then
 				mat = DOOR_LED_RED
 			else
 				mat = DOOR_LED_OFF
@@ -2974,7 +2971,6 @@ do
 		end
 		self:Animate(d.led,state,0,1,0.9,false)
 	end
-end
 
 	self:SetSoundState("ring_ppz",self:GetPackedBool("BUKPRing",false) and 1.6 or 0,1)
 	self:SetSoundState("ring_call",self:GetPackedBool("CallRing",false) and 1 or 0,1)

@@ -12,6 +12,26 @@ end
 local function NWJSON(ent, key, def)
 	return CachedJSON(ent, key, ent:GetNW2String(key, def))
 end
+local function GetWagNumber(ent, i)
+	local wm = NWJSON(ent, "MFDU_Wagons", "[]") or {}
+	if wm[i] and wm[i].ID then return wm[i].ID end
+	return ent:GetNW2Int("MFDU_WagonNumber"..i, 0)
+end
+local function GetWagType(ent, i)
+	local wm = NWJSON(ent, "MFDU_Wagons", "[]") or {}
+	if wm[i] and wm[i].wt ~= nil then return wm[i].wt end
+	return ent:GetNW2Int("MFDU_WagType_"..i, 0)
+end
+local function GetWagOrientation(ent, i)
+	local wm = NWJSON(ent, "MFDU_Wagons", "[]") or {}
+	if wm[i] and wm[i].Or ~= nil then return wm[i].Or == 1 or wm[i].Or == true end
+	return ent:GetNW2Bool("MFDU_Orientation"..i)
+end
+local function GetWagBUVNotWork(ent, i)
+	local wm = NWJSON(ent, "MFDU_Wagons", "[]") or {}
+	if wm[i] and wm[i].nw ~= nil then return wm[i].nw == 1 or wm[i].nw == true end
+	return ent:GetNW2Bool("MFDU_BUVNotWork"..i)
+end
 TRAIN_SYSTEM.DontAccelerateSimulation = true
 
 function TRAIN_SYSTEM:Outputs()
@@ -381,78 +401,167 @@ local function WP(a,b,c,d)
 	return s
 end
 
+local function CheckHold(condSince, currentTime, key, cond, secs)
+	if cond then
+		local since = condSince[key]
+		if not since then
+			since = currentTime
+			condSince[key] = since
+		end
+		return currentTime - since >= secs
+	end
+	condSince[key] = nil
+	return false
+end
+
+local function ArsYellow(a)
+	return a and a.Power and a.Active and not ((a.Brake or 0) > 0 or (a.PN2 or 0) > 0.5) and (a.Drive or 0) == 0 or false
+end
+
+local function SFOff(t)
+	for k = 1, 10 do if t["SF"..k] == 1 then return true end end
+	return false
+end
+
+local MFDU_MSG_DEFS = {
+	{1, "Сбой КМ.", function(t,i,n,ctx) return i == 1 and ctx.BKPU and ctx.BKPU.KMFault == true end, nil},
+	{1, "Нет связи с БУВ-С", function(t) return t.BUVNotWork end, "на %d вагоне", nil, "Отсутствует связь с БУВ"},
+	{1, "Вагон не ориентирован", function(t,i,n,ctx) return CheckHold(ctx.self.CondSince, ctx.currentTime, "noor"..i, not t.BUVNotWork and t.WagNOrientated == true, 3) end, nil, nil, "Вагоны не ориентированы", "Вагон %d не ориентирован"},
+	{1, "ДС не в норме", function(t) return not t.BUVNotWork and t.EncoderOk == false end, "на %d вагоне"},
+	{1, "Отказ АРС. Перейди в АТС-2.", function(t,i,n,ctx) return i == 1 and ctx.ars1 end, nil},
+	{1, "Отказ АРС. Перейди в АТС-1.", function(t,i,n,ctx) return i == 1 and ctx.ars2 end, nil},
+	{1, "Отказ АРС. Перейди в УОС.", function(t,i,n,ctx) return i == 1 and ctx.arsBoth end, nil},
+	{1, "Запрет ТР от АРС.", function(t,i,n,ctx) return i == 1 and (ArsYellow(ctx.Train.ATC1) or ArsYellow(ctx.Train.ATC2)) end, nil},
+	{1, "Экстренное торможение", function(t) return not t.BUVNotWork and (t.BCPressure or 0) >= (t.Pn3Pressure or 2.2) - 0.15 end, nil},
+	{1, "Стояночный тормоз прижат", function(t) return t.ParkingBrakeApply end, "на %d вагоне"},
+	{1, "Двери не закрыты", function(t,i,n,ctx)
+		if t.BUVNotWork then return false end
+		if t.DoorsClosed == false and ctx.wire69 <= 0 then return true end
+		for d = 1, 8 do if t["Door"..d.."Closed"] == false then return true end end
+		return false
+	end, "на %d вагоне"},
+	{1, "Пневмотормоз включен", function(t,i,n,ctx) return ctx.self.MsgRowPT == true and not t.BUVNotWork and (t.BCPressure or 0) > 0.1 end, "на %d вагоне"},
+	{1, "КМ находится в промежуточном положении.", function(t,i,n,ctx) return i == 1 and ctx.BKPU and ctx.BKPU.KMMid == true end, nil},
+	{1, "Сработал РВТБ", function(t,i) return i == 1 and t.RVTBLeak == true end, nil},
+	{1, "Сработал срывной клапан в головной кабине", function(t,i) return i == 1 and t.SKTripped == true end, nil},
+	{1, "Сработал срывной клапан в хвостовой кабине", function(t,i,n) return n > 1 and i == n and t.SKTripped == true end, nil},
+	{1, "Низкое давление в ТМ.", function(t) return (t.BLPressure or 9) < 2.65 end, nil, 2},
+	{1, "Низкое давление в НМ.", function(t) return (t.TLPressure or 9) < 6 end, nil, 2},
+	{1, "Проверь автомат группы БУФТ (РВТБ, КМ, БТБУ, СТ).", function(t,i) return i == 1 and t.SF08 == 1 end, nil},
+	{1, "Нет контроля дверей.", function(t,i,n,ctx) return i == 1 and ctx.wire69 > 0 end, nil},
+	{2, "Включен режим УОС.", function(t,i,n,ctx) return i == 1 and ctx.Train.ATSBlock ~= nil and ctx.Train.ATSBlock.Value == 3 end, nil},
+	{1, "Блокировка ВТБ включена. Торможение только от крана машиниста", function(t,i,n,ctx) return i == 1 and ctx.Train.BTBU and ctx.Train.BTBU.Blocked == true end, nil},
+	{2, "Кузов не в норме", function(t) return not t.BUVNotWork and t.HullOk == false end, "на %d вагоне"},
+	{2, "ТКПР отжаты", function(t) return not t.BUVNotWork and t.TRDown == true end, "на %d вагоне"},
+	{2, "Правые двери заблокированы.", function(t,i,n,ctx) return i == 1 and ctx.BKPU and ctx.BKPU.DoorBlockedRight == true end, nil},
+	{2, "Левые двери заблокированы.", function(t,i,n,ctx) return i == 1 and ctx.BKPU and ctx.BKPU.DoorBlockedLeft == true end, nil},
+	{2, "Открыта кабина ХВ.", function(t,i,n) return n > 1 and i == n and not t.BUVNotWork and (t.DoorCabLeft == true or t.DoorCabRight == true or t.DoorCabPass == true) end, nil},
+	{2, "Торможение КОС.", function(t,i,n,ctx) return i == 1 and ctx.Prost and ctx.Prost.Kos and ctx.Prost.CommandKos == true end, nil},
+	{2, "БВ отключен", function(t) return (t.WagType or 1) < 2 and not t.BVState end, "на %d вагоне"},
+	{2, "Напряжение КС.", function(t,i,n,ctx) return i == 1 and ctx.noKS end, nil},
+	{2, "Нет сбора схемы", function(t,i,n,ctx) return ctx.self.MsgRowAsm == true and (t.WagType or 1) < 2 and AsmState(t) == 1 end, "на %d вагоне"},
+	{3, "Отключен ПСН", function(t,i,n,ctx)
+		if t.BUVNotWork then return false end
+		if ctx.self.PSNLowSince and ctx.self.PSNLowSince[i] and ctx.currentTime - ctx.self.PSNLowSince[i] >= 30 then return true end
+		return CheckHold(ctx.self.CondSince, ctx.currentTime, "psn"..i, (t.HighVoltageMin or 0) > 550 and t.PSN == false, 3)
+	end, "на %d вагоне"},
+	{3, "ТКПР только ручное отжатие.", function(t,i) return i == 1 and not t.BUVNotWork and (t.TLPressure or 9) < 3 end, nil},
+	{3, "Включи автомат", function(t) return not t.BUVNotWork and SFOff(t) end, "на %d вагоне"},
+	{3, "Отключен МК", function(t,i,n,ctx) return (t.WagType or 1) < 2 and not t.BUVNotWork and not t.PVU2 and CheckHold(ctx.self.CondSince, ctx.currentTime, "mk"..i, t.MKCmd == true and t.MKCur ~= true and (t.HighVoltageMin or 0) > 550, 3) end, "на %d вагоне"},
+	{3, "Запрет ТР ПРОСТ.", function(t,i,n,ctx) return i == 1 and ctx.Prost and ctx.Prost.TractionDenied == true end, nil},
+}
+
 function TRAIN_SYSTEM:UpdateWindowData(window, Train, wag_num, trains)
 	if window == 11 then
+		local d11 = {}
 		for i = 1, wag_num do
 			local t = trains[i]
 			local nolink = t.BUVNotWork
 			local function G(ok) return nolink and 0 or (ok and 2 or 1) end
-			Train:SetNW2Int('MFDU:11:'..i..':BUKS',G(true))
-			Train:SetNW2Int('MFDU:11:'..i..':MK',t.WagType == 2 and 3 or nolink and 0 or t.PSN and (t.MKCur and 2 or t.MKCmd and 1 or 3) or 1)
-			Train:SetNW2Int('MFDU:11:'..i..':Lights',G(not t.PVU3))
-			Train:SetNW2Int('MFDU:11:'..i..':TKPR',G(not t.TRDown))
-			Train:SetNW2Int('MFDU:11:'..i..':UKS',G((t.HighVoltageMin or 0) > 550))
-			Train:SetNW2Int('MFDU:11:'..i..':PSN',G(t.PSN))
-			Train:SetNW2Int('MFDU:11:'..i..':Res',G(true))
-			Train:SetNW2Int('MFDU:11:'..i..':BUPU',G(true))
-			Train:SetNW2Int('MFDU:11:'..i..':BUD',G(true))
-			Train:SetNW2Int('MFDU:11:'..i..':AKB',G((t.LowVoltage or 0) > 30))
+			d11[i] = {
+				G(true),
+				t.WagType == 2 and 3 or nolink and 0 or t.PSN and (t.MKCur and 2 or t.MKCmd and 1 or 3) or 1,
+				G(not t.PVU3),
+				G(not t.TRDown),
+				G((t.HighVoltageMin or 0) > 550),
+				G(t.PSN),
+				G(true),
+				G(true),
+				G(true),
+				G((t.LowVoltage or 0) > 30),
+			}
 		end
+		Train:SetNW2String("MFDU:W11", util.TableToJSON(d11, false))
 	elseif window == 12 or window == 15 then
+		local d_vo = {}
 		for i = 1, wag_num do
 			local v = trains[i].BUVNotWork and 0 or 2
+			d_vo[i] = {}
 			for k = 1, 8 do
-				Train:SetNW2Int('MFDU:'..window..':'..i..':'..k,v)
+				d_vo[i][k] = v
 			end
 		end
+		Train:SetNW2String('MFDU:W'..window, util.TableToJSON(d_vo, false))
 	elseif window == 13 then
+		local d13 = {}
 		for i = 1, wag_num do
 			local t = trains[i]
 			if t.BUVNotWork then
-				for k = 1, 8 do Train:SetNW2Int('MFDU:13:'..i..':'..k,0) end
-				goto dpbt_next
+				d13[i] = {0,0,0,0,0,0,0,0}
+			else
+				d13[i] = {
+					t.DPBT1 and 2 or 1,
+					t.DPBT2 and 2 or 1,
+					t.DPBT3 and 2 or 1,
+					t.DPBT4 and 2 or 1,
+					t.DPBT5 and 2 or 1,
+					t.DPBT6 and 2 or 1,
+					t.DPBT7 and 2 or 1,
+					t.DPBT8 and 2 or 1,
+				}
 			end
-			Train:SetNW2Int('MFDU:13:'..i..':1',t.DPBT1 and 2 or 1)
-			Train:SetNW2Int('MFDU:13:'..i..':2',t.DPBT2 and 2 or 1)
-			Train:SetNW2Int('MFDU:13:'..i..':3',t.DPBT3 and 2 or 1)
-			Train:SetNW2Int('MFDU:13:'..i..':4',t.DPBT4 and 2 or 1)
-			Train:SetNW2Int('MFDU:13:'..i..':5',t.DPBT5 and 2 or 1)
-			Train:SetNW2Int('MFDU:13:'..i..':6',t.DPBT6 and 2 or 1)
-			Train:SetNW2Int('MFDU:13:'..i..':7',t.DPBT7 and 2 or 1)
-			Train:SetNW2Int('MFDU:13:'..i..':8',t.DPBT8 and 2 or 1)
-			::dpbt_next::
 		end
+		Train:SetNW2String('MFDU:W13', util.TableToJSON(d13, false))
 	elseif window == 14 then
+		local d14 = {}
 		for i = 1, wag_num do
 			local v = trains[i].BUVNotWork and 0 or (trains[i].TRDown and 1 or 2)
-			for k = 1, 4 do Train:SetNW2Int('MFDU:14:'..i..':'..k,v) end
+			d14[i] = {v, v, v, v}
 		end
+		Train:SetNW2String('MFDU:W14', util.TableToJSON(d14, false))
 	elseif window == 16 then
+		local d16 = { sf0 = {}, w = {} }
 		for i = 1, wag_num do
 			if i == 1 then
-				for k = 1,9 do
-					Train:SetNW2Int('MFDU:16:0:'..k,GetInfo(trains[i],"SF0"..k))
+				for k = 1, 9 do
+					d16.sf0[k] = GetInfo(trains[i],"SF0"..k)
 				end
 			end
-			for k = 1,11 do
-				Train:SetNW2Int('MFDU:16:'..i..':'..k,GetInfo(trains[i],"SF"..k))
+			d16.w[i] = {}
+			for k = 1, 11 do
+				d16.w[i][k] = GetInfo(trains[i],"SF"..k)
 			end
 		end
+		Train:SetNW2String("MFDU:W16", util.TableToJSON(d16, false))
 	elseif window == 21 then
 		local doorsclosed = true
+		local d21 = {}
 		for i = 1, wag_num do
+			d21[i] = {}
 			if not trains[i].BUVNotWork then
 				if trains[i].WagType == 0 then
-					Train:SetNW2Int('MFDU:21:'..i..':1',trains[i].DoorCabLeft and 1 or 4)
-					Train:SetNW2Int('MFDU:21:'..i..':6',trains[i].DoorCabPass and 1 or 4)
-					Train:SetNW2Int('MFDU:21:'..i..':11',trains[i].DoorCabRight and 1 or 4)
+					d21[i][1] = trains[i].DoorCabLeft and 1 or 4
+					d21[i][6] = trains[i].DoorCabPass and 1 or 4
+					d21[i][11] = trains[i].DoorCabRight and 1 or 4
 				end
 				for d = 1, 8 do
-					Train:SetNW2Int('MFDU:21:'..i..':'..(d<5 and d+1 or d+2),trains[i]["Door"..d.."Aod"] == true and 5 or trains[i]["Door"..d.."Reverse"] == true and 2 or trains[i]["Door"..d.."Closed"] and 4 or trains[i]["Door"..d.."Stack"] and 2 or 1)
+					local col = (d < 5 and d + 1 or d + 2)
+					d21[i][col] = trains[i]["Door"..d.."Aod"] == true and 5 or trains[i]["Door"..d.."Reverse"] == true and 2 or trains[i]["Door"..d.."Closed"] and 4 or trains[i]["Door"..d.."Stack"] and 2 or 1
 				end
 			end
 			doorsclosed = doorsclosed and trains[i]["DoorsClosed"]
 		end
+		Train:SetNW2String("MFDU:W21", util.TableToJSON(d21, false))
 		if doorsclosed and self.AutoW21 and self.AutoW21+2 < CurTime() then
 			self.Window = 0
 			self.AutoW21 = nil
@@ -491,77 +600,92 @@ function TRAIN_SYSTEM:UpdateWindowData(window, Train, wag_num, trains)
 		data['g'] = 0
 		Train:SetNW2String("MFDU_P31D",util.TableToJSON(data,false))
 	elseif window == 41 then
+		local d41 = {}
 		for i = 1, wag_num do
 			local t = trains[i]
-			Train:SetNW2Int('MFDU:41:'..i..':UKS',t.HighVoltageMin)
-			Train:SetNW2Int('MFDU:41:'..i..':UBS',t.LowVoltage)
-			Train:SetNW2Int('MFDU:41:'..i..':UZU',t.LowVoltage)
 			local imk = 0
 			if t.MKCur and not t.BUVNotWork then
 				local ct = CurTime()
 				imk = math.Clamp(math.Round(13.5 + 1.0*math.sin(ct*3.1+i*2.1) + 0.5*math.sin(ct*7.3+i*0.9)),12,15)
 			end
-			Train:SetNW2Int('MFDU:41:'..i..':IMK',imk)
-			Train:SetNW2Int('MFDU:41:'..i..':ITP',t.Current)
-			Train:SetNW2Int('MFDU:41:'..i..':IZU',0)
-			Train:SetNW2Int('MFDU:41:'..i..':IVO',0)
-			Train:SetNW2Int('MFDU:41:'..i..':IAKB',0)
-			Train:SetNW2Int('MFDU:41:'..i..':UAKB',t.LowVoltage)
-			Train:SetNW2Int('MFDU:41:'..i..':UADUV',0)
+			d41[i] = {
+				t.HighVoltageMin or 0,
+				t.LowVoltage or 0,
+				t.LowVoltage or 0,
+				imk,
+				t.Current or 0,
+				0,
+				0,
+				0,
+				t.LowVoltage or 0,
+				0,
+			}
 		end
+		Train:SetNW2String("MFDU:W41", util.TableToJSON(d41, false))
 	elseif window == 51 then
+		local d51 = {}
 		for i = 1, wag_num do
 			local t = trains[i]
-			Train:SetNW2Int('MFDU:51:'..i..':Emer',t.BUVNotWork and 0 or (t.BCPressure or 0)>2.2 and 1 or 2)
-			Train:SetNW2Int('MFDU:51:'..i..':PT',t.BUVNotWork and 0 or (t.BCPressure or 0)>0.1 and 1 or 2)
-			Train:SetNW2Int('MFDU:51:'..i..':PB',GetInfo(t,"ParkingBrakeApply",1,2))
-			Train:SetNW2Int('MFDU:51:'..i..':DPBT',GetInfo(t,"DPBT1",2,1))
-			Train:SetNW2Int('MFDU:51:'..i..':SK',t.SKPressure > 0 and 2 or 1)
-			Train:SetNW2Int('MFDU:51:'..i..':TO',0)
-			Train:SetNW2Int('MFDU:51:'..i..':BCp',(t.BCPressure or 0)*10)
-			Train:SetNW2Int('MFDU:51:'..i..':TLp',t.TLPressure*10)
-			Train:SetNW2Int('MFDU:51:'..i..':BLp',t.BLPressure*10)
-			Train:SetNW2Int('MFDU:51:'..i..':PBp',t.PBPressure*10)
-			Train:SetNW2Int('MFDU:51:'..i..':SKp',t.SKPressure*10)
+			d51[i] = {
+				t.BUVNotWork and 0 or (t.BCPressure or 0)>2.2 and 1 or 2,
+				t.BUVNotWork and 0 or (t.BCPressure or 0)>0.1 and 1 or 2,
+				GetInfo(t,"ParkingBrakeApply",1,2),
+				GetInfo(t,"DPBT1",2,1),
+				t.SKPressure > 0 and 2 or 1,
+				0,
+				(t.BCPressure or 0),
+				(t.BCPressure or 0),
+				(t.TLPressure or 0),
+				(t.BLPressure or 0),
+				(t.PBPressure or 0),
+				(t.SKPressure or 0),
+			}
 		end
+		Train:SetNW2String("MFDU:W51", util.TableToJSON(d51, false))
 	elseif window == 52 then
+		local d52 = {}
 		for i = 1, wag_num do
 			local t = trains[i]
-			Train:SetNW2Int('MFDU:52:'..i..':R1',0)
-			Train:SetNW2Int('MFDU:52:'..i..':R2',0)
-			Train:SetNW2Int('MFDU:52:'..i..':R3',0)
-			Train:SetNW2Int('MFDU:52:'..i..':R4',0)
-			Train:SetNW2Int('MFDU:52:'..i..':WL',t.WeightLoad*100)
+			d52[i] = {
+				0, 0, 0, 0,
+				t.WeightLoad*100,
+			}
 		end
+		Train:SetNW2String("MFDU:W52", util.TableToJSON(d52, false))
 	elseif window == 61 or window == 62 then
 		local anyCool, anyHeat, anyOn, out = false, false, false, nil
+		local d_kl = {}
 		for i = 1, wag_num do
 			local t = trains[i]
 			local nw = t.BUVNotWork
 			local function C(v) return nw and 0 or (v and 2 or 1) end
 			local head = t.WagType == 0
 			if window == 61 then
-				Train:SetNW2Int('MFDU:61:'..i..':1',C(t.Cond1))
-				Train:SetNW2Int('MFDU:61:'..i..':2',C(t.Cond2))
-				Train:SetNW2Int('MFDU:61:'..i..':3',head and C(t.CondK) or 0)
 				local function T(v) return (nw or v == nil) and -999 or math.floor(v + 0.5) end
-				Train:SetNW2Int('MFDU:61:'..i..':4',head and T(t.TCab) or -999)
-				Train:SetNW2Int('MFDU:61:'..i..':5',head and T(t.TCabSet) or -999)
-				Train:SetNW2Int('MFDU:61:'..i..':6',T(t.TSalon))
-				Train:SetNW2Int('MFDU:61:'..i..':7',T(t.TSalonSet))
+				d_kl[i] = {
+					C(t.Cond1),
+					C(t.Cond2),
+					head and C(t.CondK) or 0,
+					head and T(t.TCab) or -999,
+					head and T(t.TCabSet) or -999,
+					T(t.TSalon),
+					T(t.TSalonSet),
+				}
 			else
 				local lt = t.CondLetoMode
 				local pw = t.Cond1
-				Train:SetNW2Int('MFDU:62:'..i..':1',C(lt))
-				Train:SetNW2Int('MFDU:62:'..i..':2',C(pw and t.CondVent))
-				Train:SetNW2Int('MFDU:62:'..i..':3',C(pw and t.CondHeat))
-				Train:SetNW2Int('MFDU:62:'..i..':4',C(pw and t.CondCool))
-				Train:SetNW2Int('MFDU:62:'..i..':5',C(true))
-				Train:SetNW2Int('MFDU:62:'..i..':6',C(true))
-				Train:SetNW2Int('MFDU:62:'..i..':7',C(true))
-				Train:SetNW2Int('MFDU:62:'..i..':8',C(true))
-				Train:SetNW2Int('MFDU:62:'..i..':9',C(t.SalonLight ~= false))
-				Train:SetNW2Int('MFDU:62:'..i..':10',head and C(true) or 0)
+				d_kl[i] = {
+					C(lt),
+					C(pw and t.CondVent),
+					C(pw and t.CondHeat),
+					C(pw and t.CondCool),
+					C(true),
+					C(true),
+					C(true),
+					C(true),
+					C(t.SalonLight ~= false),
+					head and C(true) or 0,
+				}
 			end
 			if not nw then
 				if t.CondCool then anyCool = true end
@@ -570,6 +694,7 @@ function TRAIN_SYSTEM:UpdateWindowData(window, Train, wag_num, trains)
 				out = out or t.OutTemp
 			end
 		end
+		Train:SetNW2String('MFDU:W'..window, util.TableToJSON(d_kl, false))
 		Train:SetNW2Int('MFDU:61:Act', anyCool and 2 or anyHeat and 3 or anyOn and 1 or 0)
 		Train:SetNW2Int('MFDU:61:Out', out and math.floor(out + 0.5) or -999)
 	elseif window == 71 then
@@ -578,16 +703,20 @@ function TRAIN_SYSTEM:UpdateWindowData(window, Train, wag_num, trains)
 		Train:SetNW2Bool('MFDU:71:2',self.Kos)
 		Train:SetNW2Bool('MFDU:71:3',self.Prost)
 	elseif window == 1 then
+		local d1 = {}
 		for i = 1, wag_num do
 			local t = trains[i]
-			Train:SetNW2Int('MFDU:1:'..i..':1',t["PVU1"] and 3 or 0)
-			Train:SetNW2Int('MFDU:1:'..i..':2',t["PVU2"] and 3 or 0)
-			Train:SetNW2Int('MFDU:1:'..i..':3',t["PVU3"] and 3 or 0)
-			Train:SetNW2Int('MFDU:1:'..i..':4',t["PVU4"] and 3 or 0)
-			Train:SetNW2Int('MFDU:1:'..i..':5',t["PVU5"] and 3 or 0)
-			Train:SetNW2Int('MFDU:1:'..i..':6',t["PVU6"] and 3 or 0)
-			Train:SetNW2Int('MFDU:1:'..i..':7',t["PVU7"] and 3 or 0)
+			d1[i] = {
+				t["PVU1"] and 3 or 0,
+				t["PVU2"] and 3 or 0,
+				t["PVU3"] and 3 or 0,
+				t["PVU4"] and 3 or 0,
+				t["PVU5"] and 3 or 0,
+				t["PVU6"] and 3 or 0,
+				t["PVU7"] and 3 or 0,
+			}
 		end
+		Train:SetNW2String("MFDU:W1", util.TableToJSON(d1, false))
 	end
 end
 
@@ -692,13 +821,15 @@ function TRAIN_SYSTEM:Think(dT)
 
 		self.State2 = self.Window == 81 and 1 or self.Window > 100 and 2 or 0
 
-		do
-			local btbu = Train.BTBU
-			local swVTB = Train.VTBBlock ~= nil and Train.VTBBlock.Value == 2
-			if not swVTB then self.VTBDismissed = false end
-			self.VTBDialog = swVTB and btbu ~= nil and btbu.NeedBlockConfirm and btbu.CabKey == true
-				and not btbu.BlockConfirmed and not self.VTBDismissed or false
-			Train:SetNW2Bool("MFDU:VTBDialog", self.VTBDialog)
+		local btbu = Train.BTBU
+		local swVTB = Train.VTBBlock ~= nil and Train.VTBBlock.Value == 2
+			and Train.RV.KROPosition ~= 0 and Train.RV.KRRPosition == 0
+		if not swVTB then self.VTBDismissed = false end
+		local vtbDialog = swVTB and btbu ~= nil and btbu.NeedBlockConfirm and btbu.CabKey == true
+			and not btbu.BlockConfirmed and not self.VTBDismissed or false
+		if self.VTBDialog ~= vtbDialog then
+			self.VTBDialog = vtbDialog
+			Train:SetNW2Bool("MFDU:VTBDialog", vtbDialog)
 		end
 
 		JInit(self)
@@ -714,149 +845,101 @@ function TRAIN_SYSTEM:Think(dT)
 
 			Train:SetNW2Int('MFDU:0:RVTB',Train.ATSBlock.Value == 3 and 0 or (Train.ATC1.RVTB == 1 and not (Train.BTBU and (Train.BTBU.VTBApplied or Train.BTBU.RVTBCmd))) and 2 or 1)
 
-			do
-				self.CondSince = self.CondSince or {}
-				local function Hold(key, cond, secs)
-					if cond then
-						local since = self.CondSince[key]
-						if not since then since = currentTime self.CondSince[key] = since end
-						return currentTime - since >= secs
-					end
-					self.CondSince[key] = nil
-					return false
+			self.CondSince = self.CondSince or {}
+			local linked, noHV = 0, 0
+			for i = 1, wag_num do
+				local t = trains[i]
+				if t and not t.BUVNotWork then
+					linked = linked + 1
+					if (t.HighVoltageMin or 0) <= 550 then noHV = noHV + 1 end
 				end
-				local linked, noHV = 0, 0
-				for i = 1, wag_num do
-					local t = trains[i]
-					if t and not t.BUVNotWork then
-						linked = linked + 1
-						if (t.HighVoltageMin or 0) <= 550 then noHV = noHV + 1 end
-					end
-				end
-				local noKS = Hold("noks", linked > 0 and noHV == linked, 5)
-				local function ArsYellow(a)
-					return a and a.Power and a.Active and not ((a.Brake or 0) > 0 or (a.PN2 or 0) > 0.5) and (a.Drive or 0) == 0 or false
-				end
-				local atsBlk = Train.ATSBlock and Train.ATSBlock.Value or 0
-				local ok1 = Train.ATC1.Power == true and atsBlk ~= 2 and atsBlk ~= 3
-				local ok2 = Train.ATC2.Power == true and atsBlk ~= 1 and atsBlk ~= 3
-				local arsBoth = Hold("arsB", atsBlk ~= 3 and not ok1 and not ok2, 2)
-				local ars1    = Hold("ars1", atsBlk == 0 and not Train.ATC1.Power and ok2, 2)
-				local ars2    = Hold("ars2", atsBlk == 0 and not Train.ATC2.Power and ok1, 2)
-				local function SFOff(t)
-					for k = 1, 10 do if t["SF"..k] == 1 then return true end end
-					return false
-				end
-				do
-					local anyPT, anyAsm = false, false
-					for i = 1, wag_num do
-						local t = trains[i]
-						if t and not t.BUVNotWork then
-							if (t.BCPressure or 0) > 0.1 then anyPT = true end
-							if (t.WagType or 1) < 2 and AsmState(t) == 1 then anyAsm = true end
-						end
-					end
-					if not anyPT then self.MsgRowPT = false end
-					if not anyAsm then self.MsgRowAsm = false end
-				end
-				local Prost = Train.Prost_Kos
-				local MsgDefs = {
-					{1, "Сбой КМ.",                 function(t,i) return i == 1 and BKPU.KMFault == true end, nil},
-					{1, "Нет связи с БУВ-С",       function(t) return t.BUVNotWork end,                          "на %d вагоне", nil, "Отсутствует связь с БУВ"},
-					{1, "Вагон не ориентирован",   function(t,i) return Hold("noor"..i, not t.BUVNotWork and t.WagNOrientated == true, 3) end, nil, nil, "Вагоны не ориентированы", "Вагон %d не ориентирован"},
-					{1, "ДС не в норме",            function(t) return not t.BUVNotWork and t.EncoderOk == false end, "на %d вагоне"},
-					{1, "Отказ АРС. Перейди в АТС-2.", function(t,i) return i == 1 and ars1 end, nil},
-					{1, "Отказ АРС. Перейди в АТС-1.", function(t,i) return i == 1 and ars2 end, nil},
-					{1, "Отказ АРС. Перейди в УОС.", function(t,i) return i == 1 and arsBoth end, nil},
-					{1, "Запрет ТР от АРС.",         function(t,i) return i == 1 and (ArsYellow(Train.ATC1) or ArsYellow(Train.ATC2)) end, nil},
-					{1, "Экстренное торможение",   function(t) return not t.BUVNotWork and (t.BCPressure or 0) >= (t.Pn3Pressure or 2.2) - 0.15 end, nil},
-					{1, "Стояночный тормоз прижат", function(t) return t.ParkingBrakeApply end,                  "на %d вагоне"},
-					{1, "Двери не закрыты",         function(t)
-						if t.BUVNotWork then return false end
-						if t.DoorsClosed == false and Train:ReadTrainWire(69) <= 0 then return true end
-						for d = 1, 8 do if t["Door"..d.."Closed"] == false then return true end end
-						return false
-					end, "на %d вагоне"},
-					{1, "Пневмотормоз включен",     function(t) return self.MsgRowPT == true and not t.BUVNotWork and (t.BCPressure or 0) > 0.1 end, "на %d вагоне"},
-					{1, "КМ находится в промежуточном положении.", function(t,i) return i == 1 and BKPU.KMMid == true end, nil},
-					{1, "Сработал РВТБ",            function(t,i) return i == 1 and t.RVTBLeak == true end,        nil},
-					{1, "Сработал срывной клапан в головной кабине", function(t,i) return i == 1 and t.SKTripped == true end, nil},
-					{1, "Сработал срывной клапан в хвостовой кабине", function(t,i,n) return n > 1 and i == n and t.SKTripped == true end, nil},
-					{1, "Низкое давление в ТМ.",    function(t) return (t.BLPressure or 9) < 2.65 end,            nil, 2},
-					{1, "Низкое давление в НМ.",    function(t) return (t.TLPressure or 9) < 6 end,               nil, 2},
-					{1, "Проверь автомат группы БУФТ (РВТБ, КМ, БТБУ, СТ).", function(t,i) return i == 1 and t.SF08 == 1 end, nil},
-					{1, "Нет контроля дверей.",     function(t,i) return i == 1 and Train:ReadTrainWire(69) > 0 end, nil},
-					{2, "Включен режим УОС.",       function(t,i) return i == 1 and Train.ATSBlock ~= nil and Train.ATSBlock.Value == 3 end, nil},
-					{1, "Блокировка ВТБ включена. Торможение только от крана машиниста", function(t,i) return i == 1 and Train.BTBU and Train.BTBU.Blocked == true end, nil},
-					{2, "Кузов не в норме",         function(t) return not t.BUVNotWork and t.HullOk == false end, "на %d вагоне"},
-					{2, "ТКПР отжаты",              function(t) return not t.BUVNotWork and t.TRDown == true end, "на %d вагоне"},
-					{2, "Правые двери заблокированы.", function(t,i) return i == 1 and BKPU.DoorBlockedRight == true end, nil},
-					{2, "Левые двери заблокированы.",  function(t,i) return i == 1 and BKPU.DoorBlockedLeft == true end,  nil},
-					{2, "Открыта кабина ХВ.", function(t,i,n) return n > 1 and i == n and not t.BUVNotWork and (t.DoorCabLeft == true or t.DoorCabRight == true or t.DoorCabPass == true) end, nil},
-					{2, "Торможение КОС.",          function(t,i) return i == 1 and Prost and Prost.Kos and Prost.CommandKos == true end, nil},
-					{2, "БВ отключен",              function(t) return (t.WagType or 1) < 2 and not t.BVState end, "на %d вагоне"},
-					{2, "Напряжение КС.",           function(t,i) return i == 1 and noKS end, nil},
-					{2, "Нет сбора схемы",          function(t) return self.MsgRowAsm == true and (t.WagType or 1) < 2 and AsmState(t) == 1 end, "на %d вагоне"},
-					{3, "Отключен ПСН",             function(t,i)
-						if t.BUVNotWork then return false end
-						if self.PSNLowSince and self.PSNLowSince[i] and currentTime - self.PSNLowSince[i] >= 30 then return true end
-						return Hold("psn"..i, (t.HighVoltageMin or 0) > 550 and t.PSN == false, 3)
-					end, "на %d вагоне"},
-					{3, "ТКПР только ручное отжатие.", function(t,i) return i == 1 and not t.BUVNotWork and (t.TLPressure or 9) < 3 end, nil},
-					{3, "Включи автомат",           function(t) return not t.BUVNotWork and SFOff(t) end, "на %d вагоне"},
-					{3, "Отключен МК",              function(t,i) return (t.WagType or 1) < 2 and not t.BUVNotWork and not t.PVU2 and Hold("mk"..i, t.MKCmd == true and t.MKCur ~= true and (t.HighVoltageMin or 0) > 550, 3) end, "на %d вагоне"},
-					{3, "Запрет ТР ПРОСТ.",         function(t,i) return i == 1 and Prost and Prost.TractionDenied == true end, nil},
-				}
-				local msgs = {}
-				local jactive = {}
-				for _, d in ipairs(MsgDefs) do
-					local list = {}
-					for i = 1, wag_num do
-						if trains[i] and d[3](trains[i], i, wag_num) then list[#list+1] = i end
-					end
-					local need = d[5] or 1
-					if #list >= need then
-						local text = d[2]
-						if #list == 1 then
-							if d[7] then text = Format(d[7], list[1])
-							elseif d[4] then text = text.." "..Format(d[4], list[1]) end
-						elseif d[6] then
-							text = d[6]
-						end
-						msgs[#msgs+1] = {text, d[1]}
-						jactive[text] = d[1]
-					end
-				end
-				local J = self.Journal
-				local nowT = os.time()
-				if not self.JPurged then
-					self.JPurged = true
-					for i = #J, 1, -1 do if JSkip(J[i][3]) then table.remove(J, i) end end
-				end
-				for text, typ in pairs(jactive) do
-					if not self.JActive[text] and not JSkip(text) then
-						table.insert(J,1,{nowT,typ,text})
-						if #J > JMAX then table.remove(J) end
-					end
-				end
-				for text in pairs(self.JActive) do
-					if not jactive[text] then
-						for _, e in ipairs(J) do
-							if e[3] == text and not e[4] then e[4] = nowT break end
-						end
-					end
-				end
-				self.JActive = jactive
-				self.Train.MFDUJStore.A = jactive
-				local json = util.TableToJSON(msgs)
-				if self.LastMsgJSON ~= json then
-					self.LastMsgJSON = json
-					Train:SetNW2String('MFDU:Msgs', json)
-					self.MsgIdx = 1
-					Train:SetNW2Int('MFDU:MsgIdx', 1)
-				end
-				self.MsgCount = #msgs
 			end
+			local noKS = CheckHold(self.CondSince, currentTime, "noks", linked > 0 and noHV == linked, 5)
+			local atsBlk = Train.ATSBlock and Train.ATSBlock.Value or 0
+			local ok1 = Train.ATC1.Power == true and atsBlk ~= 2 and atsBlk ~= 3
+			local ok2 = Train.ATC2.Power == true and atsBlk ~= 1 and atsBlk ~= 3
+			local arsBoth = CheckHold(self.CondSince, currentTime, "arsB", atsBlk ~= 3 and not ok1 and not ok2, 2)
+			local ars1    = CheckHold(self.CondSince, currentTime, "ars1", atsBlk == 0 and not Train.ATC1.Power and ok2, 2)
+			local ars2    = CheckHold(self.CondSince, currentTime, "ars2", atsBlk == 0 and not Train.ATC2.Power and ok1, 2)
+
+			local anyPT, anyAsm = false, false
+			for i = 1, wag_num do
+				local t = trains[i]
+				if t and not t.BUVNotWork then
+					if (t.BCPressure or 0) > 0.1 then anyPT = true end
+					if (t.WagType or 1) < 2 and AsmState(t) == 1 then anyAsm = true end
+				end
+			end
+			if not anyPT then self.MsgRowPT = false end
+			if not anyAsm then self.MsgRowAsm = false end
+
+			local BKPU = Train.BKPU
+			local Prost = Train.Prost_Kos
+			local wire69 = Train:ReadTrainWire(69)
+
+			local ctx = {
+				Train = Train,
+				self = self,
+				BKPU = BKPU,
+				Prost = Prost,
+				wire69 = wire69,
+				currentTime = currentTime,
+				noKS = noKS,
+				ars1 = ars1,
+				ars2 = ars2,
+				arsBoth = arsBoth,
+			}
+
+			local msgs = {}
+			local jactive = {}
+			for _, d in ipairs(MFDU_MSG_DEFS) do
+				local list = {}
+				for i = 1, wag_num do
+					if trains[i] and d[3](trains[i], i, wag_num, ctx) then list[#list+1] = i end
+				end
+				local need = d[5] or 1
+				if #list >= need then
+					local text = d[2]
+					if #list == 1 then
+						if d[7] then text = Format(d[7], list[1])
+						elseif d[4] then text = text.." "..Format(d[4], list[1]) end
+					elseif d[6] then
+						text = d[6]
+					end
+					msgs[#msgs+1] = {text, d[1]}
+					jactive[text] = d[1]
+				end
+			end
+			local J = self.Journal
+			local nowT = os.time()
+			if not self.JPurged then
+				self.JPurged = true
+				for i = #J, 1, -1 do if JSkip(J[i][3]) then table.remove(J, i) end end
+			end
+			for text, typ in pairs(jactive) do
+				if not self.JActive[text] and not JSkip(text) then
+					table.insert(J,1,{nowT,typ,text})
+					if #J > JMAX then table.remove(J) end
+				end
+			end
+			for text in pairs(self.JActive) do
+				if not jactive[text] then
+					for _, e in ipairs(J) do
+						if e[3] == text and not e[4] then e[4] = nowT break end
+					end
+				end
+			end
+			self.JActive = jactive
+			self.Train.MFDUJStore.A = jactive
+			local json = util.TableToJSON(msgs)
+			if self.LastMsgJSON ~= json then
+				self.LastMsgJSON = json
+				Train:SetNW2String('MFDU:Msgs', json)
+				self.MsgIdx = 1
+				Train:SetNW2Int('MFDU:MsgIdx', 1)
+			end
+			self.MsgCount = #msgs
+
 			Train:SetNW2Int('MFDU:0:BV',BV and 1 or 2)
 			Train:SetNW2Int('MFDU:0:KTR',Train.Pneumatic.EmerBrakeWork and 2 or 0)
 			Train:SetNW2Int('MFDU:0:ALS',Train.ATC1.PrevALS==1 and 2 or 0)
@@ -974,13 +1057,17 @@ end
 		end
 
 		local doorsclosed = true
+		local wagMeta = {}
 		for i = 1, wag_num do
-			Train:SetNW2Int("MFDU_WagonNumber"..i,trains[i]["ID"])
-			Train:SetNW2Bool("MFDU_Orientation" .. i, trains[i]["Orientation"])
-			Train:SetNW2Int("MFDU_WagType_" .. i, trains[i]["WagType"])
-			Train:SetNW2Bool("MFDU_BUVNotWork" .. i, trains[i]["BUVNotWork"])
+			wagMeta[i] = {
+				ID = trains[i]["ID"],
+				Or = trains[i]["Orientation"] and 1 or 0,
+				wt = trains[i]["WagType"] or 0,
+				nw = trains[i]["BUVNotWork"] and 1 or 0,
+			}
 			doorsclosed = doorsclosed and trains[i]["DoorsClosed"]
 		end
+		Train:SetNW2String("MFDU_Wagons", util.TableToJSON(wagMeta, false))
 		Train:SetNW2Bool("MFDU_DoorsClosed",doorsclosed)
 		self.DoorsClosedMFDU = doorsclosed and true or false
 		Train:SetNW2Bool("MFDU:Recup", self.RecupEnabled ~= false)
@@ -1045,14 +1132,18 @@ end
 				self.AssemblyTimer = nil
 			end
 
+			local p0_wag = {}
 			for i = 1, wag_num do
-				Train:SetNW2Int('MFDU:0:'..(wag_num-(i-1))..':1',GetInfo(trains[i],"DoorsClosed",2,1))
-				Train:SetNW2Int('MFDU:0:'..(wag_num-(i-1))..':2',AsmState(trains[i]))
-				Train:SetNW2Int('MFDU:0:'..(wag_num-(i-1))..':3',GetInfo(trains[i],"BVState",2,1))
-				Train:SetNW2Int('MFDU:0:'..(wag_num-(i-1))..':4',(trains[i].BUVNotWork or false) and 0 or ((trains[i].BCPressure or 0) > 0.1 and 1 or 2))
-				Train:SetNW2Int('MFDU:0:'..(wag_num-(i-1))..':5',GetInfo(trains[i],"ParkingBrakeApply",1,2))
-				Train:SetNW2Int('MFDU:0:'..(wag_num-(i-1))..':6',GetInfo(trains[i],"PSN",2,1))
-				Train:SetNW2Int('MFDU:0:'..(wag_num-(i-1))..':7',trains[i].BUVNotWork and 0 or 2)
+				local col = wag_num - (i - 1)
+				p0_wag[col] = {
+					GetInfo(trains[i],"DoorsClosed",2,1),
+					AsmState(trains[i]),
+					GetInfo(trains[i],"BVState",2,1),
+					(trains[i].BUVNotWork or false) and 0 or ((trains[i].BCPressure or 0) > 0.1 and 1 or 2),
+					GetInfo(trains[i],"ParkingBrakeApply",1,2),
+					GetInfo(trains[i],"PSN",2,1),
+					trains[i].BUVNotWork and 0 or 2,
+				}
 				st[1] = st[1] or not trains[i]["DoorsClosed"] or trains[i].BUVNotWork
 				st[2] = st[2] or trains[i].BUVNotWork
 				st[3] = st[3] or (trains[i]["WagType"] or 1)<2 and not trains[i]["BVState"] or trains[i].BUVNotWork
@@ -1072,10 +1163,9 @@ end
 			self.MsgRowAsm = asmRow
 			self.MsgRowPT = ptRow
 			for i = 1, 7 do
-				Train:SetNW2Bool('MFDU:0:0:'..i,st[i])
 				sts = sts or st[i]
 			end
-			Train:SetNW2Bool('MFDU:0:0:0',sts)
+			Train:SetNW2String("MFDU_P0D", util.TableToJSON({sts = sts, st = st, w = p0_wag}, false))
 
 			local UBSmax = math.max(WP(1,true ,trains,"LowVoltage"),WP(2,true ,trains,"LowVoltage"),WP(3,true ,trains,"LowVoltage"),WP(4,true ,trains,"LowVoltage"),WP(5,true ,trains,"LowVoltage"),WP(6,true ,trains,"LowVoltage"),WP(7,true ,trains,"LowVoltage"),WP(8,true ,trains,"LowVoltage"))
 			local UBSmin = math.min(WP(1,false,trains,"LowVoltage"),WP(2,false,trains,"LowVoltage"),WP(3,false,trains,"LowVoltage"),WP(4,false,trains,"LowVoltage"),WP(5,false,trains,"LowVoltage"),WP(6,false,trains,"LowVoltage"),WP(7,false,trains,"LowVoltage"),WP(8,false,trains,"LowVoltage"))
@@ -1108,25 +1198,24 @@ end
 		Train:SetNW2String("MFDU_MapCurrentPassword", self.MapCurrentPassword)
 	end
 
-	do
-		local RVs = Train.RV
-		local prio = 0
-		if self.State >= 1 then
-			if RVs and RVs.KROPosition ~= 0 and (RVs.KRRPosition ~= 0 or Train.SF4.Value <= 0) then
-				prio = 2
-			elseif self.State == 1.7 and RR then
-				prio = 1
-			end
+	local RVs = Train.RV
+	local prio = 0
+	if self.State >= 1 then
+		if RVs and RVs.KROPosition ~= 0 and (RVs.KRRPosition ~= 0 or Train.SF4.Value <= 0) then
+			prio = 2
+		elseif self.State == 1.7 and RR then
+			prio = 1
 		end
-		Train:SetNW2Int("MFDU:Prio", prio)
 	end
+	Train:SetNW2Int("MFDU:Prio", prio)
 
 	Train:SetNW2Int("MFDU_State", self.State*10)
 	Train:SetNW2Int("MFDU_State2", self.State2)
-	do
-		JInit(self)
-		local J = self.Journal
-		local n = #J
+
+	JInit(self)
+	local J = self.Journal
+	local n = #J
+	if self.Window == 81 then
 		local top = math.Clamp(self.JTop or 1, 1, math.max(1, n))
 		local sel = math.Clamp(self.JSel or 1, 1, math.max(1, n))
 		self.LastJRow = self.LastJRow or {}
@@ -1140,10 +1229,10 @@ end
 		end
 		Train:SetNW2Int("MFDU:JCount", n)
 		Train:SetNW2Int("MFDU:JSel", sel - top + 1)
-		local act = 0
-		for i = 1, n do if not J[i][4] then act = act + 1 end end
-		Train:SetNW2Int("MFDU:JournalNew", math.min(act, 99))
 	end
+	local act = 0
+	for i = 1, n do if not J[i][4] then act = act + 1 end end
+	Train:SetNW2Int("MFDU:JournalNew", math.min(act, 99))
 	Train:SetNW2Int("MFDU_Window", self.Window)
 end
 
@@ -1621,52 +1710,55 @@ if CLIENT then
 
 		local step = 31*2
 
-		local data = NWJSON(train,"MFDU_P0D","[]")
-		if not data then return end
+		local data = NWJSON(train,"MFDU_P0D","[]") or {}
+		local d_sts = (data.sts ~= nil) and data.sts or train:GetNW2Bool('MFDU:0:0:0')
+		local d_st = data.st or {}
+		local d_w = data.w or {}
 		for i = 1, wag_num do
 
 			local pos = 710*2 - (i-1)*step
 			local offsetY = 40*2
+			local wi = d_w[i] or {}
 
-			if train:GetNW2Bool('MFDU:0:0:0') then
+			if d_sts then
 				draw.SimpleText(wag_num-i+1,"Metrostroi_775_Calibri26",pos,60*2,color_white,1,1)
 			end
 
-			if train:GetNW2Bool('MFDU:0:0:1') then
+			if (d_st[1] ~= nil and d_st[1]) or train:GetNW2Bool('MFDU:0:0:1') then
 				draw.SimpleText("Двери","Metrostroi_775_Calibri26",710*2-28 - (wag_num-1)*step,60*2+offsetY,color_white,2,1)
-				draw.RoundedBox(8, pos-28, 40*2+offsetY, 29*2, 38*2, IC[train:GetNW2Int('MFDU:0:'..i..':1',0)])
+				draw.RoundedBox(8, pos-28, 40*2+offsetY, 29*2, 38*2, IC[wi[1] or train:GetNW2Int('MFDU:0:'..i..':1',0)])
 			end
 
-			if train:GetNW2Bool('MFDU:0:0:4') then
+			if (d_st[4] ~= nil and d_st[4]) or train:GetNW2Bool('MFDU:0:0:4') then
 				draw.SimpleText("ПТ вкл.","Metrostroi_775_Calibri26",710*2-28 - (wag_num-1)*step,60*2+offsetY*4,color_white,2,1)
-				draw.RoundedBox(8, pos-28, 40*2+offsetY*4, 29*2, 38*2, IC[train:GetNW2Int('MFDU:0:'..i..':4',0)])
+				draw.RoundedBox(8, pos-28, 40*2+offsetY*4, 29*2, 38*2, IC[wi[4] or train:GetNW2Int('MFDU:0:'..i..':4',0)])
 			end
 
-			if train:GetNW2Bool('MFDU:0:0:5') then
+			if (d_st[5] ~= nil and d_st[5]) or train:GetNW2Bool('MFDU:0:0:5') then
 				draw.SimpleText("СТ тормоз","Metrostroi_775_Calibri26",710*2-28 - (wag_num-1)*step,60*2+offsetY*5,color_white,2,1)
-				draw.RoundedBox(8, pos-28, 40*2+offsetY*5, 29*2, 38*2, IC[train:GetNW2Int('MFDU:0:'..i..':5',0)])
+				draw.RoundedBox(8, pos-28, 40*2+offsetY*5, 29*2, 38*2, IC[wi[5] or train:GetNW2Int('MFDU:0:'..i..':5',0)])
 			end
 
-			if train:GetNW2Bool('MFDU:0:0:6') then
+			if (d_st[6] ~= nil and d_st[6]) or train:GetNW2Bool('MFDU:0:0:6') then
 				draw.SimpleText("ПСН","Metrostroi_775_Calibri26",710*2-28 - (wag_num-1)*step,60*2+offsetY*6,color_white,2,1)
-				draw.RoundedBox(8, pos-28, 40*2+offsetY*6, 29*2, 38*2, IC[train:GetNW2Int('MFDU:0:'..i..':6',0)])
+				draw.RoundedBox(8, pos-28, 40*2+offsetY*6, 29*2, 38*2, IC[wi[6] or train:GetNW2Int('MFDU:0:'..i..':6',0)])
 			end
 
-			if train:GetNW2Bool('MFDU:0:0:7') then
+			if (d_st[7] ~= nil and d_st[7]) or train:GetNW2Bool('MFDU:0:0:7') then
 				draw.SimpleText("Рессора","Metrostroi_775_Calibri26",710*2-28 - (wag_num-1)*step,60*2+offsetY*7,color_white,2,1)
-				draw.RoundedBox(8, pos-28, 40*2+offsetY*7, 29*2, 38*2, IC[train:GetNW2Int('MFDU:0:'..i..':7',0)])
+				draw.RoundedBox(8, pos-28, 40*2+offsetY*7, 29*2, 38*2, IC[wi[7] or train:GetNW2Int('MFDU:0:'..i..':7',0)])
 			end
 
-			if train:GetNW2Int("MFDU_WagType_" .. (wag_num-i+1), 0) == 2 then goto cont end
+			if GetWagType(train, wag_num-i+1) == 2 then goto cont end
 
-			if train:GetNW2Bool('MFDU:0:0:2') then
+			if (d_st[2] ~= nil and d_st[2]) or train:GetNW2Bool('MFDU:0:0:2') then
 				draw.SimpleText("Несбор схемы","Metrostroi_775_Calibri26",710*2-28 - (wag_num-1)*step,60*2+offsetY*2,color_white,2,1)
-				draw.RoundedBox(8, pos-28, 40*2+offsetY*2, 29*2, 38*2, IC[train:GetNW2Int('MFDU:0:'..i..':2',0)])
+				draw.RoundedBox(8, pos-28, 40*2+offsetY*2, 29*2, 38*2, IC[wi[2] or train:GetNW2Int('MFDU:0:'..i..':2',0)])
 			end
 
-			if train:GetNW2Bool('MFDU:0:0:3') then
+			if (d_st[3] ~= nil and d_st[3]) or train:GetNW2Bool('MFDU:0:0:3') then
 				draw.SimpleText("БВ","Metrostroi_775_Calibri26",710*2-28 - (wag_num-1)*step,60*2+offsetY*3,color_white,2,1)
-				draw.RoundedBox(8, pos-28, 40*2+offsetY*3, 29*2, 38*2, IC[train:GetNW2Int('MFDU:0:'..i..':3',0)])
+				draw.RoundedBox(8, pos-28, 40*2+offsetY*3, 29*2, 38*2, IC[wi[3] or train:GetNW2Int('MFDU:0:'..i..':3',0)])
 			end
 
 			::cont::
@@ -1685,16 +1777,16 @@ if CLIENT then
 		draw.SimpleText("Б","Metrostroi_775_Calibri20",510*2+65, 50*2+35,Color(0,0,0),1,1)
 
 		local wag_num = train:GetNW2Int("BKPU_WagNum", 0)
+		local d21 = NWJSON(train, "MFDU:W21", "[]") or {}
 
 		for i = 1,wag_num do
-
-			draw.SimpleText(Format("%05d",train:GetNW2Int("MFDU_WagonNumber"..i,0)),"Metrostroi_775_Calibri26",116*2,(110+i*int_cars)*2,color_white,1,1)
+			local wi = d21[i] or {}
+			draw.SimpleText(Format("%05d",GetWagNumber(train, i)),"Metrostroi_775_Calibri26",116*2,(110+i*int_cars)*2,color_white,1,1)
 
 			for d = 1,11 do
-				if train:GetNW2Int("MFDU_WagType_" .. i, 0) ~= 0 and (d == 1 or d == 6 or d == 11) then goto cont end
+				if GetWagType(train, i) ~= 0 and (d == 1 or d == 6 or d == 11) then goto cont end
 
-
-				local door_state = train:GetNW2Int('MFDU:21:'..i..':'..d,0)
+				local door_state = wi[d] or train:GetNW2Int('MFDU:21:'..i..':'..d,0)
 
 				local color = color_white
 
@@ -1741,7 +1833,7 @@ if CLIENT then
 		local data = NWJSON(train,"MFDU_P31D","[]") or {}
 		local Z = {0,0,0,0,0,0,0,0,0}
 		for i=0,Wagons-1 do
-			if train:GetNW2Int("MFDU_WagType_" .. i+1, 0) ~= 2 then
+			if GetWagType(train, i+1) ~= 2 then
 				draw.RoundedBox(0,power_line_x+w*i+58,power_line_y,w-2, power_line_height,Color(75,75,75))
 				local p = (data[i+1] or Z)[7] > 0 and (data[i+1] or Z)[7] or (data[i+1] or Z)[8] > 0 and (data[i+1] or Z)[8]*-1 or 0
 				surface.SetDrawColor(p < 0 and 255 or 0,255,0)
@@ -1759,7 +1851,7 @@ if CLIENT then
 			draw.SimpleText(tp[i],'Metrostroi_775_Calibri15b',x,80+th*i+th/2,color_white, 2, 1)
 		end
 		for k = 1, Wagons do
-			if train:GetNW2Int("MFDU_WagType_" .. k, 0) ~= 2 then
+			if GetWagType(train, k) ~= 2 then
 				draw.SimpleText(k,'Metrostroi_775_Calibri20b',x+tw*k-tw/2,80+th/2,color_white, 1, 1)
 				for i = 1, 6 do
 					draw.RoundedBox(16,x+tw*(k-1)+2,80+8+th*i,tw-4,th-16,IC[(data[k] or Z)[i]])
@@ -1817,6 +1909,7 @@ if CLIENT then
 
 		local y = 62
 		local x = 1002/8
+		local d11 = NWJSON(train, "MFDU:W11", "[]") or {}
 
 		for i = 0, 11 do
 			if i%2 == 0 then
@@ -1829,7 +1922,7 @@ if CLIENT then
 			end
 
 			for k = 1, Wagons do
-				local data = {
+				local data = d11[k] or {
 					train:GetNW2Int('MFDU:11:'..k..':BUKS',0),
 					train:GetNW2Int('MFDU:11:'..k..':MK',0),
 					train:GetNW2Int('MFDU:11:'..k..':Lights',0),
@@ -1842,11 +1935,11 @@ if CLIENT then
 					train:GetNW2Int('MFDU:11:'..k..':AKB',0),
 				}
 				if i == 0 then
-					draw.SimpleText(Format("%05d",train:GetNW2Int("MFDU_WagonNumber"..k,0)),'Metrostroi_775_Calibri24b',132+316+x*(k-1)+62,80+10+y*i+y/2,color_white, 1, 1)
+					draw.SimpleText(Format("%05d",GetWagNumber(train, k)),'Metrostroi_775_Calibri24b',132+316+x*(k-1)+62,80+10+y*i+y/2,color_white, 1, 1)
 				elseif i < 11 then
 					draw.RoundedBox(8,132+316+x*(k-1)+20,80+10+y*i,82,y-4,VOst[data[i]])
 				else
-					local orientate = train:GetNW2Bool("MFDU_Orientation" .. k)
+					local orientate = GetWagOrientation(train, k)
 					draw.SimpleText(orientate and "П" or "О",'Metrostroi_775_Calibri24b',132+316+x*(k-1)+62,80+10+y*i+y/2,orientate and Color(0,255,0) or Color(255,255,0), 1, 1)
 				end
 				if k < Wagons then
@@ -1865,13 +1958,15 @@ if CLIENT then
 		local pr = p%2==0 and 9 or 5
 		local x = 1326/8
 		local y = 780/math.max(6,pr)
+		local voData = NWJSON(train, 'MFDU:W'..(10 + p + 1), "[]") or {}
 
 		for k = 1, Wagons do
+			local wk = voData[k] or {}
 			for i = 1, pr do
 				if i == 1 then
-					draw.SimpleText(Format("%05d",train:GetNW2Int("MFDU_WagonNumber"..k,0)),'Metrostroi_775_Calibri30b',132-x/2+x*k,80+y-y/2,color_white, 1, 1)
+					draw.SimpleText(Format("%05d",GetWagNumber(train, k)),'Metrostroi_775_Calibri30b',132-x/2+x*k,80+y-y/2,color_white, 1, 1)
 				else
-					local data = train:GetNW2Int('MFDU:1'..(p+1)..':'..k..':'..(i-1),0)
+					local data = wk[i-1] or train:GetNW2Int('MFDU:1'..(p+1)..':'..k..':'..(i-1),0)
 					draw.RoundedBox(16,132+x*(k-1)+40,75+y*(i-1),x-80,y-4,VOst[data] or Color(255,255,255))
 				end
 			end
@@ -1910,6 +2005,9 @@ if CLIENT then
 
 		local y = 754/10
 		local x = 1002/8
+		local d16 = NWJSON(train, "MFDU:W16", "[]") or {}
+		local sf0 = d16.sf0 or {}
+		local d16_w = d16.w or {}
 
 		for i = 0, 9 do
 			if i%2 == 0 then
@@ -1927,7 +2025,7 @@ if CLIENT then
 
 			if i == 0 then
 			else
-				draw.RoundedBox(16,132+308+11,80+10+y*i,y-8,y-4,IC[train:GetNW2Int('MFDU:16:0:'..i,0)])
+				draw.RoundedBox(16,132+308+11,80+10+y*i,y-8,y-4,IC[sf0[i] or train:GetNW2Int('MFDU:16:0:'..i,0)])
 			end
 		end
 
@@ -1948,9 +2046,10 @@ if CLIENT then
 
 			for k = 1, Wagons do
 				if i == 0 then
-					draw.SimpleText(Format("%05d",train:GetNW2Int("MFDU_WagonNumber"..k,0)),'Metrostroi_775_Calibri16',132+308+306+y+15-x2/2+x2*k,80+10+y2*i+y2/2,color_white, 1, 1)
+					draw.SimpleText(Format("%05d",GetWagNumber(train, k)),'Metrostroi_775_Calibri16',132+308+306+y+15-x2/2+x2*k,80+10+y2*i+y2/2,color_white, 1, 1)
 				else
-					draw.RoundedBox(16,132+308+306+y+15+14+x2*(k-1),80+10+y2*i,y2-14,y2-4,IC[train:GetNW2Int('MFDU:16:'..k..':'..i,0)])
+					local wk = d16_w[k] or {}
+					draw.RoundedBox(16,132+308+306+y+15+14+x2*(k-1),80+10+y2*i,y2-14,y2-4,IC[wk[i] or train:GetNW2Int('MFDU:16:'..k..':'..i,0)])
 				end
 				if k < Wagons then
 					Metrostroi.DrawLine(132+308+306+y+15+x2*k,80+8,132+308+306+y+15+x2*k,80+8+786-16,color_gray,2)
@@ -1984,6 +2083,7 @@ if CLIENT then
 
 		local y = (786-32)/13
 		local x = 1002/8
+		local d51 = NWJSON(train, "MFDU:W51", "[]") or {}
 
 		for i = 0, 12 do
 			if i%2 == 0 then
@@ -1995,7 +2095,7 @@ if CLIENT then
 			end
 
 			for k = 1, Wagons do
-				local data = {
+				local data = d51[k] or {
 					train:GetNW2Int('MFDU:51:'..k..':Emer',0),
 					train:GetNW2Int('MFDU:51:'..k..':PT',0),
 					train:GetNW2Int('MFDU:51:'..k..':PB',0),
@@ -2010,11 +2110,11 @@ if CLIENT then
 					train:GetNW2Int('MFDU:51:'..k..':SKp',0)/10,
 				}
 				if i == 0 then
-					draw.SimpleText(Format("%05d",train:GetNW2Int("MFDU_WagonNumber"..k,0)),'Metrostroi_775_Calibri24b',132+316+x*(k-1)+62,80+10+y*i+y/2,color_white, 1, 1)
+					draw.SimpleText(Format("%05d",GetWagNumber(train, k)),'Metrostroi_775_Calibri24b',132+316+x*(k-1)+62,80+10+y*i+y/2,color_white, 1, 1)
 				elseif i < 7 then
 					draw.RoundedBox(8,132+316+x*(k-1)+20,80+15+y*i,82,y-15,IC[(i == 5 or i == 6) and 2 or data[i]])
 				else
-					if train:GetNW2Bool("MFDU_BUVNotWork" .. k) then
+					if GetWagBUVNotWork(train, k) then
 						draw.SimpleText("-",'Metrostroi_775_Calibri24b',132+316+x*(k-1)+62,80+10+y*i+y/2, (i == 9 or i == 10) and Color(255,0,0) or Color(0,255,0), 1, 1)
 					else
 						draw.SimpleText(Format("%.1f",data[i]),'Metrostroi_775_Calibri24b',132+316+x*(k-1)+62,80+10+y*i+y/2, (((i == 9 and data[i] < 6) or (i == 10 and data[i] < 3)) and  Color(255,0,0)) or Color(0,255,0), 1, 1)
@@ -2041,6 +2141,7 @@ if CLIENT then
 
 	local function PN2Window(train)
 		local Wagons = train:GetNW2Int("BKPU_WagNum", 0)
+		local d52 = NWJSON(train, "MFDU:W52", "[]") or {}
 
 		local line_height = 720
 		local line_x = 140-6
@@ -2049,7 +2150,9 @@ if CLIENT then
 			surface.SetDrawColor(color_gray2)
 			surface.DrawRect(line_x+52*(k-1), line_y, 50, line_height)
 			surface.SetDrawColor(255,255,0)
-			surface.DrawRect(line_x+52*(k-1), line_y+line_height, 50, (line_height/100)*train:GetNW2Int('MFDU:52:'..k..':WL',0)*-1)
+			local wk = d52[k]
+			local wl = (wk and wk[5]) or train:GetNW2Int('MFDU:52:'..k..':WL',0)
+			surface.DrawRect(line_x+52*(k-1), line_y+line_height, 50, (line_height/100)*wl*-1)
 			draw.SimpleText(k,'Metrostroi_775_Calibri18',132+25+52*(k-1),line_y+line_height+30,color_white, 1, 1)
 			if k < Wagons then
 				Metrostroi.DrawLine(133+52*k,80,133+52*k,80+786,color_gray,2)
@@ -2078,7 +2181,7 @@ if CLIENT then
 			Metrostroi.DrawLine(132+408+y-20,80+8+y*(i+1),132+408+y-20+170,80+8+y*(i+1),color_gray,2)
 
 			for k = 1, Wagons do
-				local data = {
+				local data = d52[k] or {
 					train:GetNW2Int('MFDU:52:'..k..':R1',0),
 					train:GetNW2Int('MFDU:52:'..k..':R2',0),
 					train:GetNW2Int('MFDU:52:'..k..':R3',0),
@@ -2086,7 +2189,7 @@ if CLIENT then
 					train:GetNW2Int('MFDU:52:'..k..':WL',0),
 				}
 				if i == 0 then
-					draw.SimpleText(Format("%05d",train:GetNW2Int("MFDU_WagonNumber"..k,0)),'Metrostroi_775_Calibri18',132+408+y-20+170+16+x*(k-1)+x/2,80+10+y*i+y/2,color_white, 1, 1)
+					draw.SimpleText(Format("%05d",GetWagNumber(train, k)),'Metrostroi_775_Calibri18',132+408+y-20+170+16+x*(k-1)+x/2,80+10+y*i+y/2,color_white, 1, 1)
 				else
 					draw.SimpleText(Format(i==5 and "%d" or "%.1f",data[i]),'Metrostroi_775_Calibri18',132+408+y-20+170+16+x*(k-1)+x/2,80+10+y*i+y/2,Color(0,255,0), 1, 1)
 				end
@@ -2119,6 +2222,7 @@ if CLIENT then
 
 		local y = (786-32)/11
 		local x = 1002/8
+		local d41 = NWJSON(train, "MFDU:W41", "[]") or {}
 
 		for i = 0, 10 do
 			if i%2 == 0 then
@@ -2134,7 +2238,7 @@ if CLIENT then
 			end
 
 			for k = 1, Wagons do
-				local data = {
+				local data = d41[k] or {
 					train:GetNW2Int('MFDU:41:'..k..':UKS',0),
 					train:GetNW2Int('MFDU:41:'..k..':UBS',0),
 					train:GetNW2Int('MFDU:41:'..k..':UZU',0),
@@ -2147,15 +2251,15 @@ if CLIENT then
 					train:GetNW2Int('MFDU:41:'..k..':UADUV',0),
 				}
 				if i == 0 then
-					draw.SimpleText(Format("%05d",train:GetNW2Int("MFDU_WagonNumber"..k,0)),'Metrostroi_775_Calibri24b',132+316+x*(k-1)+62,80+10+y*i+y/2,color_white, 1, 1)
-				elseif i == 1 and train:GetNW2Int("MFDU_WagType_" .. k, 0) == 2 then
+					draw.SimpleText(Format("%05d",GetWagNumber(train, k)),'Metrostroi_775_Calibri24b',132+316+x*(k-1)+62,80+10+y*i+y/2,color_white, 1, 1)
+				elseif i == 1 and GetWagType(train, k) == 2 then
 					draw.RoundedBox(0,132+316+x*(k-1),80+9+y*i,x,y,Color(0,0,0))
 					draw.RoundedBox(0,132+316+x*(k-1),80+9+y*i,x,y,Color(82,89,137, 5))
 					draw.RoundedBox(8,132+316+x*(k-1)+20,80+16+y*i,82,y-16,Color(data[i] < 550 and 255 or 0,data[i] >= 550 and 255 or 0,0))
-				elseif train:GetNW2Int("MFDU_WagType_" .. k, 0) == 2 and (i == 5 or i == 4) then
+				elseif GetWagType(train, k) == 2 and (i == 5 or i == 4) then
 					draw.RoundedBox(0,132+316+x*(k-1),80+9+y*i,x,y,Color(0,0,0))
 					draw.RoundedBox(0,132+316+x*(k-1),80+9+y*i,x,y,Color(82,89,137, 5))
-				elseif train:GetNW2Bool("MFDU_BUVNotWork" .. k) then
+				elseif GetWagBUVNotWork(train, k) then
 					draw.SimpleText("-",'Metrostroi_775_Calibri24b',132+316+x*(k-1)+62,80+10+y*i+y/2,Color(0,255,0), 1, 1)
 				else
 					draw.SimpleText(Format(i==9 and "%.1f" or "%d",data[i] or 0),'Metrostroi_775_Calibri24b',132+316+x*(k-1)+62,80+10+y*i+y/2,Color(0,255,0), 1, 1)
@@ -2188,6 +2292,7 @@ if CLIENT then
 
 		local y = ((786-50)/2)/8
 		local x = 1002/8
+		local d61 = NWJSON(train, "MFDU:W61", "[]") or {}
 
 		for i = 0, 7 do
 			if i%2 == 0 then
@@ -2201,9 +2306,10 @@ if CLIENT then
 			for k = 1, Wagons do
 				local cx = 132+316+x*(k-1)
 				if i == 0 then
-					draw.SimpleText(Format("%05d",train:GetNW2Int("MFDU_WagonNumber"..k,0)),'Metrostroi_775_Calibri24b',cx+62,80+10+y*i+y/2,color_white, 1, 1)
+					draw.SimpleText(Format("%05d",GetWagNumber(train, k)),'Metrostroi_775_Calibri24b',cx+62,80+10+y*i+y/2,color_white, 1, 1)
 				else
-					local v = train:GetNW2Int("MFDU:61:"..k..":"..i, i < 4 and 0 or -999)
+					local wk = d61[k]
+					local v = (wk and wk[i]) or train:GetNW2Int("MFDU:61:"..k..":"..i, i < 4 and 0 or -999)
 					if i < 4 then
 						if v > 0 then
 							draw.RoundedBox(8,cx+20,80+10+y*i+6,82,y-14,v == 2 and climGreen or climRed)
@@ -2260,6 +2366,7 @@ if CLIENT then
 
 		local y = (786-40)/11
 		local x = 984/8
+		local d62 = NWJSON(train, "MFDU:W62", "[]") or {}
 
 		for i = 0, 10 do
 			if i%2 == 0 then
@@ -2273,9 +2380,10 @@ if CLIENT then
 			for k = 1, Wagons do
 				local cx = 132+334+x*(k-1)
 				if i == 0 then
-					draw.SimpleText(Format("%05d",train:GetNW2Int("MFDU_WagonNumber"..k,0)),'Metrostroi_775_Calibri24b',cx+62,80+10+y*i+y/2,color_white, 1, 1)
+					draw.SimpleText(Format("%05d",GetWagNumber(train, k)),'Metrostroi_775_Calibri24b',cx+62,80+10+y*i+y/2,color_white, 1, 1)
 				else
-					local v = train:GetNW2Int("MFDU:62:"..k..":"..i, 0)
+					local wk = d62[k]
+					local v = (wk and wk[i]) or train:GetNW2Int("MFDU:62:"..k..":"..i, 0)
 					if v > 0 then
 						local c = v == 2 and climGreen or climRed
 						if i == 10 then
@@ -2424,12 +2532,14 @@ if CLIENT then
 local function PVUWindow(train)
     local Wagons = train:GetNW2Int("BKPU_WagNum", 0)
     local w,h = 163,100
+    local d1 = NWJSON(train, "MFDU:W1", "[]") or {}
     for x = 0, Wagons-1 do
         local wagonIndex = x + 1
-        draw.SimpleText(Format("%05d",train:GetNW2Int("MFDU_WagonNumber"..wagonIndex,0)),'Metrostroi_775_Calibri24b',135+(w+2)*x+w/2,120,color_white, 1, 1)
+        local wData = d1[wagonIndex] or {}
+        draw.SimpleText(Format("%05d",GetWagNumber(train, wagonIndex)),'Metrostroi_775_Calibri24b',135+(w+2)*x+w/2,120,color_white, 1, 1)
         for y = 0, 6 do
-            local pvuState = train:GetNW2Int('MFDU:1:'..wagonIndex..':'..(y+1), 0)
-            drawPVUBtn(x, y, pvuState, w, h, train:GetNW2Int("MFDU_WagType_" .. wagonIndex, 0))
+            local pvuState = wData[y+1] or train:GetNW2Int('MFDU:1:'..wagonIndex..':'..(y+1), 0)
+            drawPVUBtn(x, y, pvuState, w, h, GetWagType(train, wagonIndex))
         end
     end
 end

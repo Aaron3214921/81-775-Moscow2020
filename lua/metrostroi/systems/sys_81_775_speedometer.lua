@@ -17,6 +17,9 @@ TRAIN_SYSTEM.DontAccelerateSimulation = true
 function TRAIN_SYSTEM:Initialize()
 	self.State = 0
 	self.StSl = 0
+	self.MenuMode=3
+	self.MenuIndex=1
+	self.Ticket=1
 	self.RNEnter = false
 	self.RNEntering = false
 	self.RN = "000"
@@ -89,22 +92,57 @@ function TRAIN_SYSTEM:Touch(value,x,y)
 				self.Train.CIK.AutoA = not self.Train.CIK.AutoA
 			end
 
-			if inrange(x, y, 445, 195, 526, 240) then SetPress(self,"up") end
-			if inrange(x, y, 445, 248, 526, 293) then SetPress(self,"down") end
-			if inrange(x, y, 445, 301, 526, 346) then SetPress(self,"enter") end
-			local cik = self.Train.CIK
-			if cik and cik.State and cik.State > 1 and cik.Stations then
-				local maxStation = math.max(1, table.maxn(cik.Stations) - 1)
-				if inrange(x, y, 445, 195, 526, 240) then
-					cik.Station = math.max(1, cik.Station - 1)
-				end
-				if inrange(x, y, 445, 248, 526, 293) then
-					cik.Station = math.min(maxStation, cik.Station + 1)
-				end
-				if inrange(x, y, 445, 301, 526, 346) then
-					cik:Trigger("R_Program1", true)
+			local cik=self.Train.CIK
+			if cik and x>=444 and x<527 and y>=142 and y<189 then
+				cik.SalonSpeaker = not cik.SalonSpeaker
+				return
+			end
+			if not cik or not cik.State or cik.State<=1 or not cik.Stations then return end
+			if x>=532 and x<615 then
+				for row,mode in ipairs({1,2,4,3}) do
+					local top=({142,194,247,300})[row]
+					if y>=top and y<top+47 then
+						SetPress(self,"f"..row)
+						self.MenuMode=mode
+						self.MenuIndex=mode==1 and self.Ticket or cik:SpeedMenuStart(mode)
+						self.MenuLine=cik.Line
+						return
+					end
 				end
 			end
+			if x<444 or x>=527 then return end
+			local delta
+			if y>=194 and y<241 then delta=-1
+			elseif y>=247 and y<294 then delta=1
+			elseif y>=300 and y<347 then delta=0
+			else return end
+			SetPress(self,delta==0 and "enter" or delta<0 and "up" or "down")
+			local mode=self.MenuMode
+			if mode==3 then
+				if delta==0 then cik:Trigger("R_Program1",true)
+				else
+					local limit=#cik.Stations-(cik.IsLoop and 0 or 1)
+					cik.Station=math.Clamp(cik.Station+delta,1,math.max(1,limit))
+				end
+				return
+			end
+			if mode==4 and self.MenuLine~=cik.Line then
+				self.MenuLine=cik.Line
+				self.MenuIndex=cik:SpeedMenuStart(mode)
+			end
+			local line=Metrostroi.ANNOUNCER_MAP_775[cik.Line]
+			local limit=mode==1 and #Metrostroi.CIK775Messages or mode==2 and #Metrostroi.CIK775Order
+				or #line.stations+((line.loop or line.Loop) and 1 or 0)
+			self.MenuIndex=math.Clamp(self.MenuIndex+delta,1,limit)
+			if mode==1 then self.Ticket=self.MenuIndex end
+			if delta==0 then
+				local applied=cik:SpeedMenuApply(mode,self.MenuIndex)
+				if applied and mode==2 then
+					self.StSl=0
+					self.MenuMode=3
+				end
+			end
+
 		end
 	end
 end
@@ -129,6 +167,7 @@ function TRAIN_SYSTEM:Think()
 	end
 
 	if not Speedometer_Power then
+		self.MenuMode=3
 		self.State = 0
 		self.EnableDisplay = nil
 	end
@@ -155,23 +194,35 @@ function TRAIN_SYSTEM:Think()
 		Train:SetNW2Bool("C:MFDU:BOSD",Train.Panel.DoorBlock>0)
 
 		local rvOn = Train.RV.KROPosition ~= 0 or Train.RV.KRRPosition ~= 0
+		local wagData = {}
+		local doorBytes = {}
 		for i = 1, wag_num do
-			Train:SetNW2Int('C:MFDU:ID'..i,trains[i]["ID"])
-			Train:SetNW2Int('C:MFDU:st'..i,4)
-			Train:SetNW2Bool('C:MFDU:Or'..i,trains[i]["Orientation"])
 			local emer = (trains[i].BCPressure or 0) >= (trains[i].Pn3Pressure or 2.2) - 0.15
 			local ptOn = Train.MFDU and Train.MFDU.MsgRowPT == true and (trains[i].BCPressure or 0) > 0.1
 			local pb = (trains[i].PBPressure or 5) < 4.2
-			Train:SetNW2Bool('C:MFDU:EB'..i, rvOn and not trains[i].BUVNotWork and (emer or ptOn or pb))
-			if not trains[i].BUVNotWork then
-				for d = 1, 8 do
-					Train:SetNW2Int('C:MFDU:W'..i..'D'..d,trains[i]["Door"..d.."Aod"] == true and 1 or trains[i]["Door"..d.."Closed"] and 4 or trains[i]["Door"..d.."Stack"] and 2 or 1)
+			local eb = rvOn and not trains[i].BUVNotWork and (emer or ptOn or pb)
+			wagData[i] = {
+				ID = trains[i]["ID"] or 0,
+				st = 4,
+				Or = trains[i]["Orientation"] and 1 or 0,
+				EB = eb and 1 or 0,
+			}
+			for d = 1, 8 do
+				local dst = 0
+				if not trains[i].BUVNotWork then
+					dst = (trains[i]["Door"..d.."Aod"] == true and 1 or trains[i]["Door"..d.."Closed"] and 4 or trains[i]["Door"..d.."Stack"] and 2 or 1)
 				end
+				doorBytes[(i-1)*8 + d] = dst
 			end
 		end
+		Train:SetNW2String("C:MFDU:Doors", table.concat(doorBytes))
+		Train:SetNW2String("C:MFDU:Wagons", util.TableToJSON(wagData, false))
+		Train:SetNW2Bool("C:MFDU:SalonSpeaker",Train.CIK.SalonSpeaker == true)
 		Train:SetNW2Bool('C:MFDU:AutoDep',Train.CIK.AutoD)
 		Train:SetNW2Bool('C:MFDU:AutoArr',Train.CIK.AutoA)
 		Train:SetNW2Int("C:MFDU:StationSlide",self.StSl)
+		Train:SetNW2Int("C:MFDU:Mode",self.MenuMode)
+		Train:SetNW2Int("C:MFDU:MenuIndex",self.MenuIndex)
 		if not self.RNEnter and Train.CIK and Train.CIK.Route then
 			self.RN = Format("%03d", tonumber(Train.CIK.Route) or 0)
 		end
@@ -187,6 +238,12 @@ function TRAIN_SYSTEM:Think()
 end
 
 if TURBOSTROI then return end
+
+if SERVER then
+	resource.AddFile("resource/fonts/mfdu775.ttf")
+	resource.AddFile("resource/fonts/notosans-medium.ttf")
+	resource.AddFile("resource/fonts/notosans_semicondensed-bold.ttf")
+end
 
 if CLIENT then
 
@@ -211,12 +268,23 @@ if CLIENT then
 
 	createFont("DSFont", "CrystalRevived Normal", 156)
 
-	createFont("App20","Apparat Medium",20)
-	createFont("App24","Apparat Medium",24)
-	createFont("App29","Apparat Medium",29)
-	createFont("App34","Apparat Medium",34)
-	createFont("App39","Apparat Medium",39)
-
+	local bold = "Noto Sans SemiCondensed"
+	createFont("SpWagon",bold,26,700)
+	createFont("SpList",bold,28,700)
+	createFont("SpCompact",bold,22,700)
+	createFont("SpButton",bold,30,700)
+	createFont("SpRoute",bold,34,700)
+	createFont("SpStatus","Noto Sans Medium",28,500)
+	createFont("SpSignal",bold,52,700)
+	createFont("SpHeader",bold,36,700)
+	createFont("SpScale",bold,31,700)
+	local keyFonts = {[24]="Metrostroi_775_SpButton",[34]="Metrostroi_775_SpRoute"}
+	createFont("SpeedIcon22","MFDU775",22)
+	createFont("SpeedIcon28","MFDU775",28)
+	createFont("SpeedIcon36","MFDU775",36)
+	local iconGray, iconDark = Color(200,200,200), Color(0,0,15)
+	local iconOn, iconOff = Color(40,201,0), Color(125,125,125)
+	local wagonIconOff = Color(100,100,100)
 	local color_gray = Color(123, 123, 123)
 	local color_gray_box = Color(60, 60, 60)
 
@@ -246,17 +314,17 @@ if CLIENT then
 		self.FPSTimer = CurTime()
 	end
 
-	local function DrawRBT(x,y,w,h,r,text1,BColor,TColor,fsize,bs,bsr,bColor,text2,ti)
+	local function DrawRBT(x,y,w,h,r,text1,BColor,TColor,fsize,bs,bsr,bColor,text2,ti,font)
 		bs = bs or 0
 		bColor = bColor or Color(255,255,255)
 		ti = ti or 1
 		draw.RoundedBox(r,x,y,w,h,bColor)
 		draw.RoundedBox(bsr,x+bs,y+bs,w-bs*2,h-bs*2,BColor)
 		if text2 == "" or text2 == nil then
-			draw.SimpleText(text1,'Metrostroi_775_App'..fsize,x+w/2,y+h/2,TColor, 1, 1)
+			draw.SimpleText(text1,font or keyFonts[fsize],x+w/2,y+h/2,TColor, 1, 1)
 		else
-			draw.SimpleText(text1,'Metrostroi_775_App'..fsize,x+w/2,y+h/2-h/4+ti,TColor, 1, 1)
-			draw.SimpleText(text2,'Metrostroi_775_App'..fsize,x+w/2,y+h/2+h/4-ti,TColor, 1, 1)
+			draw.SimpleText(text1,'Metrostroi_775_SpCompact',x+w/2,y+h/2-10,TColor, 1, 1)
+			draw.SimpleText(text2,'Metrostroi_775_SpCompact',x+w/2,y+h/2+9,TColor, 1, 1)
 		end
 
 	end
@@ -319,31 +387,46 @@ if CLIENT then
 
 		if Wagons < 1 then return end
 
+		local broadcasting = Train:GetNW2Bool("C:MFDU:SalonSpeaker",false) and Train:GetPackedBool("MicrophoneLamp")
+		local wagonIcon = broadcasting and iconOn or wagonIconOff
 		local midlx = 1354/2
 		local w = Wagons == 8 and 169 or 193
 		local startx = math.floor( Wagons > 6 and 0 or midlx-(w*(Wagons))/2)
 		local dx = Wagons > 6 and 0 or 12
 
+		local wagData = NWJSON(Train, "C:MFDU:Wagons", "[]") or {}
+		local doorStr = Train:GetNW2String("C:MFDU:Doors", "")
+		local function getDoorState(w, d)
+			if #doorStr >= w * 8 then
+				local idx = (w - 1) * 8 + d
+				return tonumber(string.sub(doorStr, idx, idx)) or 0
+			end
+			return Train:GetNW2Int('C:MFDU:W'..w..'D'..d, 0)
+		end
+
 		for i = 1, Wagons do
-			local wc = Train:GetNW2Bool('C:MFDU:EB'..i) and WagEmerColor or WagColor
+			local wInfo = wagData[i] or {}
+			local ebVal = (wInfo.EB ~= nil) and (wInfo.EB == 1 or wInfo.EB == true) or Train:GetNW2Bool('C:MFDU:EB'..i)
+			local wc = ebVal and WagEmerColor or WagColor
+			local stVal = wInfo.st or Train:GetNW2Int('C:MFDU:st'..i, 4)
 			local function DSc(v) if v == 4 then return wc end return DoorsStates[v] end
 			if i==1 then
 				drawCabNose(startx+20,17,20,110,-1,wc,8)
-				drawBox(startx+20,13,w-20,11,	DSc(Train:GetNW2Int('C:MFDU:st'..i,0)))
-				drawBox(startx+20,119,w-20,11,	DSc(Train:GetNW2Int('C:MFDU:st'..i,0)))
-				drawBox(startx+w-8,13,8,117,	DSc(Train:GetNW2Int('C:MFDU:st'..i,0)))
-				drawBox(startx+w-18,36,18,71,	DSc(Train:GetNW2Int('C:MFDU:st'..i,0)),12,true,false,true )
+				drawBox(startx+20,13,w-20,11,	DSc(stVal))
+				drawBox(startx+20,119,w-20,11,	DSc(stVal))
+				drawBox(startx+w-8,13,8,117,	DSc(stVal))
+				drawBox(startx+w-18,36,18,71,	DSc(stVal),12,true,false,true )
 				drawBox(startx+w-9,48,9,47,Color(0,0,0),4,true,false,true)
 				drawBox(startx+dx+21,7,130,10,Color(0,0,0),4)
 				drawBox(startx+dx+21,127,130,10,Color(0,0,0),4)
-				drawBox(startx+dx+23,119,30,8,	DoorsStates[Train:GetNW2Int('C:MFDU:W'..i..'D1',0)],2)
-				drawBox(startx+dx+55,119,30,8,	DoorsStates[Train:GetNW2Int('C:MFDU:W'..i..'D2',0)],2)
-				drawBox(startx+dx+87,119,30,8,	DoorsStates[Train:GetNW2Int('C:MFDU:W'..i..'D3',0)],2)
-				drawBox(startx+dx+119,119,30,8,DoorsStates[Train:GetNW2Int('C:MFDU:W'..i..'D4',0)],2)
-				drawBox(startx+dx+23,17,30,7,	DoorsStates[Train:GetNW2Int('C:MFDU:W'..i..'D5',0)],2)
-				drawBox(startx+dx+55,17,30,7,	DoorsStates[Train:GetNW2Int('C:MFDU:W'..i..'D6',0)],2)
-				drawBox(startx+dx+87,17,30,7,	DoorsStates[Train:GetNW2Int('C:MFDU:W'..i..'D7',0)],2)
-				drawBox(startx+dx+119,17,30,7,	DoorsStates[Train:GetNW2Int('C:MFDU:W'..i..'D8',0)],2)
+				drawBox(startx+dx+23,119,30,8,	DoorsStates[getDoorState(i,1)],2)
+				drawBox(startx+dx+55,119,30,8,	DoorsStates[getDoorState(i,2)],2)
+				drawBox(startx+dx+87,119,30,8,	DoorsStates[getDoorState(i,3)],2)
+				drawBox(startx+dx+119,119,30,8,DoorsStates[getDoorState(i,4)],2)
+				drawBox(startx+dx+23,17,30,7,	DoorsStates[getDoorState(i,5)],2)
+				drawBox(startx+dx+55,17,30,7,	DoorsStates[getDoorState(i,6)],2)
+				drawBox(startx+dx+87,17,30,7,	DoorsStates[getDoorState(i,7)],2)
+				drawBox(startx+dx+119,17,30,7,	DoorsStates[getDoorState(i,8)],2)
 			elseif i < Wagons then
 				drawBox(startx+w*(i-1),13,w,11,wc)
 				drawBox(startx+w*(i-1),119,w,11,wc)
@@ -355,14 +438,14 @@ if CLIENT then
 				drawBox(startx+w*i-9,48,9,47,Color(0,0,0),4,true,false,true)
 				drawBox(startx+dx+w*(i-1)+21,7,130,10,Color(0,0,0),4)
 				drawBox(startx+dx+w*(i-1)+21,127,130,10,Color(0,0,0),4)
-				drawBox(startx+dx+w*(i-1)+23,119,30,8,	DoorsStates[Train:GetNW2Int('C:MFDU:W'..i..'D1',0)],2)
-				drawBox(startx+dx+w*(i-1)+55,119,30,8,	DoorsStates[Train:GetNW2Int('C:MFDU:W'..i..'D2',0)],2)
-				drawBox(startx+dx+w*(i-1)+87,119,30,8,	DoorsStates[Train:GetNW2Int('C:MFDU:W'..i..'D3',0)],2)
-				drawBox(startx+dx+w*(i-1)+119,119,30,8,DoorsStates[Train:GetNW2Int('C:MFDU:W'..i..'D4',0)],2)
-				drawBox(startx+dx+w*(i-1)+23,17,30,7,	DoorsStates[Train:GetNW2Int('C:MFDU:W'..i..'D5',0)],2)
-				drawBox(startx+dx+w*(i-1)+55,17,30,7,	DoorsStates[Train:GetNW2Int('C:MFDU:W'..i..'D6',0)],2)
-				drawBox(startx+dx+w*(i-1)+87,17,30,7,	DoorsStates[Train:GetNW2Int('C:MFDU:W'..i..'D7',0)],2)
-				drawBox(startx+dx+w*(i-1)+119,17,30,7,	DoorsStates[Train:GetNW2Int('C:MFDU:W'..i..'D8',0)],2)
+				drawBox(startx+dx+w*(i-1)+23,119,30,8,	DoorsStates[getDoorState(i,1)],2)
+				drawBox(startx+dx+w*(i-1)+55,119,30,8,	DoorsStates[getDoorState(i,2)],2)
+				drawBox(startx+dx+w*(i-1)+87,119,30,8,	DoorsStates[getDoorState(i,3)],2)
+				drawBox(startx+dx+w*(i-1)+119,119,30,8,DoorsStates[getDoorState(i,4)],2)
+				drawBox(startx+dx+w*(i-1)+23,17,30,7,	DoorsStates[getDoorState(i,5)],2)
+				drawBox(startx+dx+w*(i-1)+55,17,30,7,	DoorsStates[getDoorState(i,6)],2)
+				drawBox(startx+dx+w*(i-1)+87,17,30,7,	DoorsStates[getDoorState(i,7)],2)
+				drawBox(startx+dx+w*(i-1)+119,17,30,7,	DoorsStates[getDoorState(i,8)],2)
 			else
 				drawCabNose(startx+w*i-20,17,20,110,1,wc,8)
 				drawBox(startx+w*(i-1),13,w-20,11,wc)
@@ -372,22 +455,31 @@ if CLIENT then
 				drawBox(startx+w*(i-1),48,9,47,Color(0,0,0),4,false,true,false,true)
 				drawBox(startx+dx+w*(i-1)+21,7,130,10,Color(0,0,0),4)
 				drawBox(startx+dx+w*(i-1)+21,127,130,10,Color(0,0,0),4)
-				drawBox(startx+dx+w*(i-1)+23,119,30,8,	DoorsStates[Train:GetNW2Int('C:MFDU:W'..i..'D1',0)],2)
-				drawBox(startx+dx+w*(i-1)+55,119,30,8,	DoorsStates[Train:GetNW2Int('C:MFDU:W'..i..'D2',0)],2)
-				drawBox(startx+dx+w*(i-1)+87,119,30,8,	DoorsStates[Train:GetNW2Int('C:MFDU:W'..i..'D3',0)],2)
-				drawBox(startx+dx+w*(i-1)+119,119,30,8,DoorsStates[Train:GetNW2Int('C:MFDU:W'..i..'D4',0)],2)
-				drawBox(startx+dx+w*(i-1)+23,17,30,7,	DoorsStates[Train:GetNW2Int('C:MFDU:W'..i..'D5',0)],2)
-				drawBox(startx+dx+w*(i-1)+55,17,30,7,	DoorsStates[Train:GetNW2Int('C:MFDU:W'..i..'D6',0)],2)
-				drawBox(startx+dx+w*(i-1)+87,17,30,7,	DoorsStates[Train:GetNW2Int('C:MFDU:W'..i..'D7',0)],2)
-				drawBox(startx+dx+w*(i-1)+119,17,30,7,	DoorsStates[Train:GetNW2Int('C:MFDU:W'..i..'D8',0)],2)
+				drawBox(startx+dx+w*(i-1)+23,119,30,8,	DoorsStates[getDoorState(i,1)],2)
+				drawBox(startx+dx+w*(i-1)+55,119,30,8,	DoorsStates[getDoorState(i,2)],2)
+				drawBox(startx+dx+w*(i-1)+87,119,30,8,	DoorsStates[getDoorState(i,3)],2)
+				drawBox(startx+dx+w*(i-1)+119,119,30,8,DoorsStates[getDoorState(i,4)],2)
+				drawBox(startx+dx+w*(i-1)+23,17,30,7,	DoorsStates[getDoorState(i,5)],2)
+				drawBox(startx+dx+w*(i-1)+55,17,30,7,	DoorsStates[getDoorState(i,6)],2)
+				drawBox(startx+dx+w*(i-1)+87,17,30,7,	DoorsStates[getDoorState(i,7)],2)
+				drawBox(startx+dx+w*(i-1)+119,17,30,7,	DoorsStates[getDoorState(i,8)],2)
 			end
-			draw.SimpleText(Train:GetNW2Int('C:MFDU:ID'..i,75000),'Metrostroi_775_App20',startx+w*(i-1)+w/2,13+116/2,Color(200,200,200), 1, 1)
-			local orent = Train:GetNW2Bool('C:MFDU:Or'..i)
-			draw.SimpleText(orent and "П" or "О",'Metrostroi_775_App20',startx+w*(i-1)+w/2,13+116/1.4,orent and Color(0,255,0) or Color(255,255,0), 1, 1)
+			draw.SimpleText("p","Metrostroi_775_SpeedIcon22",startx+w*(i-1)+w/2,38,wagonIcon,1,1)
+			local idVal = wInfo.ID or Train:GetNW2Int('C:MFDU:ID'..i,75000)
+			draw.SimpleText(idVal,'Metrostroi_775_SpWagon',startx+w*(i-1)+w/2,13+116/2,Color(200,200,200), 1, 1)
+			local orent = (wInfo.Or ~= nil) and (wInfo.Or == 1 or wInfo.Or == true) or Train:GetNW2Bool('C:MFDU:Or'..i)
+			draw.SimpleText(orent and "П" or "О",'Metrostroi_775_SpWagon',startx+w*(i-1)+w/2,13+116/1.4,orent and Color(0,255,0) or Color(255,255,0), 1, 1)
 		end
 		local trainW = w*Wagons
 		drawBox(startx,7,trainW,10,Color(0,0,0))
 		drawBox(startx,127,trainW,10,Color(0,0,0))
+	end
+
+	local function drawMenuRow(text, y, selected)
+		local face = "Metrostroi_775_SpList"
+		surface.SetFont(face)
+		if surface.GetTextSize(text) > 429 then face = "Metrostroi_775_SpCompact" end
+		draw.SimpleText(text,face,439/2,y,selected and iconDark or iconGray,1,1)
 	end
 
 	local function DrawInformator(Train)
@@ -397,7 +489,9 @@ if CLIENT then
 		local stsl = Train:GetNW2Int("C:MFDU:StationSlide",0)
 		local RN = Train:GetNW2String("C:MFDU:RN","000")
 		local stationsTBL = NWJSON(Train,"CIK:Stations","[]")
-		local stations = Metrostroi.ANNOUNCER_MAP_775[Line].stations
+		local lineData=Metrostroi.ANNOUNCER_MAP_775[Line]
+		if not lineData then return end
+		local stations=lineData.stations
 		local RNE = Train:GetNW2Bool("C:MFDU:RNE")
 		local RNE2 = Train:GetNW2Bool("C:MFDU:RNE2")
 		local pressed = Train:GetNW2String("C:MFDU:Press","")
@@ -405,14 +499,37 @@ if CLIENT then
 			return pressed == id and Color(0,170,255) or Color(125,125,125)
 		end
 
-		if not RNE then
+		local mode=Train:GetNW2Int("C:MFDU:Mode",3)
+		if not RNE and mode~=3 then
+			local line=Metrostroi.ANNOUNCER_MAP_775[Line]
+			local ring=line.loop or line.Loop
+			local count=mode==1 and #Metrostroi.CIK775Messages or mode==2 and #Metrostroi.CIK775Order
+				or #stations+(ring and 1 or 0)
+			local selected=math.Clamp(Train:GetNW2Int("C:MFDU:MenuIndex",1),1,count)
+			local offset=math.Clamp(selected-2,0,math.max(0,count-4))
+			local reverse=Train:GetNW2Int("CIK:Path",1)==2
+			drawBox(0,194+38*(selected-offset-1),439,38,Color(200,200,200))
+			for row=1,math.min(4,count) do
+				local i=offset+row
+				local text
+				if mode==1 then text=Metrostroi.CIK775Messages[i][1]
+				elseif mode==2 then text=Metrostroi.ANNOUNCER_MAP_775[Metrostroi.CIK775Order[i]].name
+				elseif ring and i==1 then text="*По кольцу*"
+				else
+					local pos=i-(ring and 1 or 0)
+					text=stations[reverse and #stations-pos+1 or pos].name
+				end
+				drawMenuRow(text,213+38*(row-1),selected==i)
+			end
+		elseif not RNE then
 			if station-stsl > 0 and station-stsl < 5 then
 				drawBox(0,194+38*(station-1)-38*stsl,439,38,Color(200,200,200))
 			end
 			local cnt = table.maxn(stationsTBL)
 			for i = 1, math.min(4,cnt-1,cnt-stsl-1) do
 				local dep = tobool(stsl%2) and (not tobool(i%2)and "отпр." or "") or (tobool(i%2) and "отпр." or "")
-				draw.SimpleText(Format("%s %s",stations[stationsTBL[i+1+stsl]].name,dep),'Metrostroi_775_App20',439/2,194+38/2+38*(i-1),color_gray, 1, 1)
+				local stop=stations[stationsTBL[i+1+stsl]]
+				if stop then drawMenuRow(Format("%s %s",stop.name,dep),213+38*(i-1),station-stsl==i) end
 			end
 		end
 
@@ -430,28 +547,29 @@ if CLIENT then
 			DrawRBT(126,300,120,47,8,"C",	BC("kC"),Color(200,200,200),34,2,8,Color(200,200,200))
 			DrawRBT(251,300,120,47,8,"0",	BC("k0"),Color(200,200,200),34,2,8,Color(200,200,200))
 			DrawRBT(376,300,120,47,8,"OK",	BC("kA"),Color(200,200,200),34,2,8,Color(200,200,200))
-			surface.SetFont("Metrostroi_775_App34")
+			surface.SetFont("Metrostroi_775_SpRoute")
 			local w = surface.GetTextSize(RN)
 			if not RNE2 then
-				drawBox(34,150,26+w/2+2,30,Color(0,255,255))
+				drawBox(55-w/2,149,w+10,34,Color(0,255,255))
 			end
-			draw.SimpleText(RN,"Metrostroi_775_App34",60,166,RNE2 and Color(0,255,255) or Color(0,0,0),1,1)
-			drawBox(62+w/2,150,2,30,Color(0,255,255, math.floor(CurTime()/0.3)%2==0 and 266 or 0))
+			draw.SimpleText(RN,"Metrostroi_775_SpRoute",60,166,RNE2 and Color(0,255,255) or Color(0,0,0),1,1)
+			drawBox(62+w/2,150,2,30,Color(0,255,255, math.floor(CurTime()/0.3)%2==0 and 255 or 0))
 		else
+			local speaker = Train:GetNW2Bool("C:MFDU:SalonSpeaker",false)
 			local a,d = Train:GetNW2Bool("C:MFDU:AutoArr"),Train:GetNW2Bool("C:MFDU:AutoDep")
 			DrawRBT(0,	142,83,47,8,RN,		BC("rn"),Color(200,200,200),24,2,8,Color(200,200,200))
-			DrawRBT(90,	142,83,47,8,"",		BC("path"),Color(200,200,200),24,2,8,Color(200,200,200))
+			DrawRBT(90,	142,83,47,8,"r",BC("path"),pressed=="path" and iconDark or iconGray,24,2,8,iconGray,nil,nil,"Metrostroi_775_SpeedIcon28")
 			DrawRBT(179,142,83,47,8,">0<",	BC("zero"),Color(200,200,200),24,2,8,Color(200,200,200))
-			DrawRBT(267,142,83,47,8,"AUTO",	BC("ad"),Color(200,200,200),24,2,8,Color(200,200,200),"отпр.",4)
-			DrawRBT(355,142,83,47,8,"AUTO",	BC("aa"),Color(200,200,200),24,2,8,Color(200,200,200),"приб.",4)
-			DrawRBT(444,142,83,47,8,"",		Color(125,125,125),Color(200,200,200),24,2,8,Color(200,200,200))
-			DrawRBT(532,142,83,47,8,"F1",	Color(125,125,125),Color(200,200,200),24,2,8,Color(200,200,200))
+			DrawRBT(267,142,83,47,8,"AUTO",	d and iconOn or iconOff,d and iconDark or iconGray,24,2,8,Color(200,200,200),"отпр.",4)
+			DrawRBT(355,142,83,47,8,"AUTO",	a and iconOn or iconOff,a and iconDark or iconGray,24,2,8,Color(200,200,200),"приб.",4)
+			DrawRBT(444,142,83,47,8,"k",speaker and iconOn or iconOff,speaker and iconDark or iconGray,24,2,8,iconGray,nil,nil,"Metrostroi_775_SpeedIcon36")
+			DrawRBT(532,142,83,47,8,"F1",	BC("f1"),Color(200,200,200),24,2,8,Color(200,200,200))
 			DrawRBT(444,194,83,47,8,"▲",	BC("up"),Color(200,200,200),24,2,8,Color(200,200,200))
-			DrawRBT(532,194,83,47,8,"F2",	Color(125,125,125),Color(200,200,200),24,2,8,Color(200,200,200))
+			DrawRBT(532,194,83,47,8,"F2",	BC("f2"),Color(200,200,200),24,2,8,Color(200,200,200))
 			DrawRBT(444,247,83,47,8,"▼",	BC("down"),Color(200,200,200),24,2,8,Color(200,200,200))
-			DrawRBT(532,247,83,47,8,"F3",	Color(125,125,125),Color(200,200,200),24,2,8,Color(200,200,200))
+			DrawRBT(532,247,83,47,8,"F3",	BC("f3"),Color(200,200,200),24,2,8,Color(200,200,200))
 			DrawRBT(444,300,83,47,8,"Enter",BC("enter"),Color(200,200,200),24,2,8,Color(200,200,200))
-			DrawRBT(532,300,83,47,8,"",		Color(125,125,125),Color(200,200,200),24,2,8,Color(200,200,200))
+			DrawRBT(532,300,83,47,8,"q",BC("f4"),pressed=="f4" and iconDark or iconGray,24,2,8,iconGray,nil,nil,"Metrostroi_775_SpeedIcon36")
 		end
 	end
 
@@ -480,19 +598,35 @@ if CLIENT then
 			bColor = Color(255,255,255)
 		end
 		draw.RoundedBox(r,x,y,w,h,bColor)
-		draw.SimpleText(text,'Metrostroi_775_App'..fsize,x+w/2,y+h/2,TColor, 1, 1)
+		local face = fsize == 39 and "Metrostroi_775_SpSignal" or "Metrostroi_775_SpStatus"
+		-- Keep the three signal tiles at the same size, regardless of glyph width.
+		if fsize ~= 39 then
+			surface.SetFont(face)
+			if surface.GetTextSize(text) > w-8 then face = "Metrostroi_775_SpCompact" end
+		end
+		draw.SimpleText(text,face,x+w/2,y+h/2-1,TColor,1,1)
 
 	end
 
+	-- Keep the arcs, tick marks and labels concentric below the mode text.
+	local dialRY = 306
+	local scaleLabels = {}
+	for n = 0,90,10 do
+		local angle = math.pi + n*math.pi/90
+		scaleLabels[#scaleLabels+1] = {
+			text=tostring(n), x=math.floor(1702+252*math.cos(angle)+0.5),
+			y=math.min(333,math.floor(346+(dialRY-72)*math.sin(angle)+0.5))
+		}
+	end
 	local function DrawSpeedArc(speed)
 		if speed < 1 then return end
 
 		local x0 = 1702
 		local y0 = 346
 		local r1x = 334-20
-		local r1y = 319-20
+		local r1y = dialRY-20
 		local r2x = 334-40
-		local r2y = 319-40
+		local r2y = dialRY-40
 		local arc1 = {{x = x0, y = y0}}
 		local arc2 = {{x = x0, y = y0}}
 
@@ -521,9 +655,9 @@ if CLIENT then
 		local x0 = 1702
 		local y0 = 346
 		local r1x = 334-20
-		local r1y = 319-20
+		local r1y = dialRY-20
 		local r2x = 334-40
-		local r2y = 319-40
+		local r2y = dialRY-40
 		local arc1 = {{x = x0, y = y0}}
 		local arc2 = {{x = x0, y = y0}}
 
@@ -552,9 +686,9 @@ if CLIENT then
 		local x0 = 1702
 		local y0 = 346
 		local r1x = 334
-		local r1y = 319
+		local r1y = dialRY
 		local r2x = 334-20
-		local r2y = 319-20
+		local r2y = dialRY-20
 		local arc1 = {{x = x0, y = y0}}
 		local arc2 = {{x = x0, y = y0}}
 
@@ -582,7 +716,7 @@ if CLIENT then
 		local x0 = 1702
 		local y0 = 346
 		local r1x = 334-47
-		local r1y = 319-47
+		local r1y = dialRY-47
 		local arc1 = {{x = x0, y = y0}}
 
 		for i = 0, 90 do
@@ -607,13 +741,13 @@ if CLIENT then
 		DrawSpeedLimitArc(SpeedLimit)
 
 		if Speed >= SpeedLimit then
-			draw.SimpleText(Speed,"Metrostroi_775_DSFont",1700,210,Color(255,0,0),1,1)
+			draw.SimpleText(Speed,"Metrostroi_775_DSFont",1702,211,Color(255,0,0),1,1)
 		elseif ALSFreq and SpeedLimit > 20 and Speed >= SpeedLimitNext then
-			draw.SimpleText(Speed,"Metrostroi_775_DSFont",1700,210, Color(255,255,0),1,1)
+			draw.SimpleText(Speed,"Metrostroi_775_DSFont",1702,211, Color(255,255,0),1,1)
 		else
-			draw.SimpleText(Speed,"Metrostroi_775_DSFont",1700,210, Color(0,255,0),1,1)
+			draw.SimpleText(Speed,"Metrostroi_775_DSFont",1702,211, Color(0,255,0),1,1)
 		end
-		draw.SimpleText("км/ч",'Metrostroi_775_App29',1700,336,Color(255,255,255), 1, 1)
+		draw.SimpleText("км/ч",'Metrostroi_775_SpHeader',1702,332,Color(255,255,255), 1, 1)
 
 		if SpeedLimit < 21 and tt then
 			Draw0Arc()
@@ -622,13 +756,13 @@ if CLIENT then
 		local x0 = 1702
 		local y0 = 346
 		local r1x = 334
-		local r1y = 319
+		local r1y = dialRY
 		local r2x = 334-52
-		local r2y = 319-52
+		local r2y = dialRY-52
 		local r3x = 334-33
-		local r3y = 319-33
+		local r3y = dialRY-33
 		local r4x = 334-20
-		local r4y = 319-20
+		local r4y = dialRY-20
 		for i = 0, 90 do
 
 			local s = math.pi+(math.pi/90)*i
@@ -637,6 +771,9 @@ if CLIENT then
 			local x2 = i%5==0 and (i%10==0 and x0+r2x*math.cos(s) or x0+r3x*math.cos(s)) or x0+r4x*math.cos(s)
 			local y2 = i%5==0 and (i%10==0 and y0+r2y*math.sin(s) or y0+r3y*math.sin(s)) or y0+r4y*math.sin(s)
 			Metrostroi.DrawLine(x1,y1,x2,y2,Color(255,255,255),2)
+		end
+		for _,label in ipairs(scaleLabels) do
+			draw.SimpleText(label.text,"Metrostroi_775_SpScale",label.x,label.y,color_white,1,1)
 		end
 
 	end
@@ -657,7 +794,7 @@ if CLIENT then
 
 		SpeedLimit = SpeedLimit < 21 and KB and 20 or  SpeedLimit > 20 and SpeedLimit or 0
 
-		draw.SimpleText("Режим "..((UOS and UOSA) and "УОС" or (UOS and not UOS) and "" or ALSFreq and  "2/6" or "1/5"),"Metrostroi_775_App29",1723, 18, Color(255,255,255),1,1)
+		draw.SimpleText("Режим "..((UOS and UOSA) and "УОС" or ALSFreq and  "2/6" or "1/5"),"Metrostroi_775_SpHeader",1702, 16, Color(255,255,255),1,1)
 
 
 		DrawRI(1447,1,104,37,8,UOS and "УОС" or (not Train:GetNW2Bool("BKPUNotWork") and Train:GetNW2Bool("CabActive")) and "ШТАТ" or"Блокиратор",(not Train:GetNW2Bool("BKPUNotWork") and Train:GetNW2Bool("CabActive")) and 3 or 1,20)
@@ -681,7 +818,7 @@ if CLIENT then
 		DrawSpeedometer2(Speed,SpeedLimit,SpeedLimitNext,ALSFreq)
 
 		local time = Metrostroi.GetSyncTime()
-		draw.SimpleText(os.date("!%H:%M:%S",time),"Metrostroi_775_App29",1970, 18, Color(255,255,255),1,1)
+		draw.SimpleText(os.date("!%H:%M:%S",time),"Metrostroi_775_SpHeader",1972, 15, Color(255,255,255),1,1)
 	end
 
 	function TRAIN_SYSTEM:DrawLoading(train)
@@ -710,7 +847,7 @@ if CLIENT then
 
 		if state ~= 0 and self.DisplayLight then
 			surface.SetDrawColor(65,70,95, 5)
-			surface.DrawRect(0,0,scr_w+10,scr_h+10)
+			surface.DrawRect(0,0,scr_w,scr_h)
 		end
 	end
 
@@ -725,13 +862,26 @@ if CLIENT then
 
 		if not self.Train:ShouldDrawPanel("Speedometer") then return end
 		if self.FPSTimer+0.020 > CurTime() then return end
-		render.PushRenderTarget(self.Train.Speedometer,0,0,scr_w,scr_h)
-		render.Clear(0, 0, 0, 0)
+		local rt = self.Train.Speedometer
+		if not rt then return end
+		local w,h = rt:Width(),rt:Height()
+		if w <= 0 or h <= 0 then return end
+		-- Keep the logical layout intact. A dark gutter prevents texture filtering
+		-- from sampling the opposite edge of the display at oblique angles.
+		if self.DialWidth ~= w or self.DialHeight ~= h or not self.DialMatrix then
+			local pad = math.max(1,math.floor(math.min(w,h)/64+0.5))
+			local matrix = Matrix()
+			matrix:SetScale(Vector((w-2*pad)/scr_w,(h-2*pad)/scr_h,1))
+			matrix:SetTranslation(Vector(pad,pad,0))
+			self.DialMatrix = matrix
+			self.DialWidth,self.DialHeight = w,h
+		end
+		render.PushRenderTarget(rt,0,0,w,h)
+		render.Clear(0,0,0,255)
 		cam.Start2D()
-			surface.SetDrawColor(0,0,0)
-			surface.DrawRect(0,0,scr_w,scr_h)
+			cam.PushModelMatrix(self.DialMatrix)
 			self:DrawSpeedometer(self.Train,dT)
-
+			cam.PopModelMatrix()
 		cam.End2D()
 		render.PopRenderTarget()
 		self.FPSTimer = CurTime()

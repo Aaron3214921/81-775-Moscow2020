@@ -12,4 +12,16 @@
 	"$selfillum" "1"
 	"$selfillummask" "models/metrostroi_train/81-775/pult_1_illum_a"
 	"$selfillumtint" "[3.5 3.5 3.5]"
+
+    "$detail" "models/metrostroi_train/81-775/775_pult_edge"
+    "$detailscale" "1"
+    "$detailblendmode" "5"
+    "$detailblendfactor" "0"
+    "Proxies"
+    {
+        "M775PultEdge"
+        {
+            "resultVar" "$detailblendfactor"
+        }
+    }
 }

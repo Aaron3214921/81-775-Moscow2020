@@ -1,10 +1,21 @@
+--[[
+	Пожалуйста, если вы делаете информатор для кольцевой линии, то:
+		1. После флага в линии "loop = true", добавляйте флаг "Loop = true" (То бишь ещё один флаг с большой буквы только.).
+
+	Иначе у вас "закольцованность" не будет работать!!!
+]]--
+local routes = {"metrostroi/775_routes.lua", "metrostroi/775_routes_extra.lua"}
+if SERVER then
+    for _, fileName in ipairs(routes) do AddCSLuaFile(fileName) end
+end
 timer.Simple(0,function()
 	Metrostroi.ANNOUNCER_MAP_775 = {
 		[1]={
 			name = "Замоскворецкая",
 			fname = "Замоскворецкая",
 			["2/6"] = false,
-			loop = false,
+	        loop = false,
+        	Loop = false,
 			color = Color(45, 190, 44),
 			pic = "2",
 			stations = {
@@ -654,7 +665,8 @@ timer.Simple(0,function()
 			name = "Некрасовская",
 			fname = "Некрасовская",
 			["2/6"] = true,
-			loop = false,
+	        loop = false,
+        	Loop = false,
 			color = Color(222,100,161),
 			pic = "&",
 			stations = {
@@ -1028,4 +1040,5 @@ timer.Simple(0,function()
 			tone = {"subway_announcers/upo/rhino/crossline/tone.mp3", 1.2},
 		},
 	}
+	for _, fileName in ipairs(routes) do include(fileName) end
 end)

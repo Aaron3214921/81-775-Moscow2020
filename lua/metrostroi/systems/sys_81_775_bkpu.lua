@@ -109,6 +109,7 @@ end
 
 function TRAIN_SYSTEM:Think()
 	self.NotWork = false
+	local now = CurTime()
 	local Train = self.Train
 	local Electric = Train.Electric
 	local BUV = Train.BUV
@@ -255,17 +256,14 @@ function TRAIN_SYSTEM:Think()
 		self:CState("DF",RV.KROPosition==1)
 		self:CState("DR",RV.KROPosition==-1)
 
-		do
-			local MF = Train.MFDU
-			local leto = not MF or MF.CondLeto ~= false
-			OutsideTempCV = OutsideTempCV or GetConVar("metrostroi_775_outside_temp")
-			local cv = OutsideTempCV
-			local tout = cv and cv:GetFloat() or -99
-			if tout <= -98 then tout = leto and 24 or -5 end
-			self:CState("CondOn", Train.SalonConditioner and Train.SalonConditioner.Value > 0.5 or false)
-			self:CState("CondLeto", leto)
-			self:CState("OutTemp", math.Round(tout,1))
-		end
+		local MF = Train.MFDU
+		local leto = not MF or MF.CondLeto ~= false
+		if not OutsideTempCV then OutsideTempCV = GetConVar("metrostroi_775_outside_temp") end
+		local tout = OutsideTempCV and OutsideTempCV:GetFloat() or -99
+		if tout <= -98 then tout = leto and 24 or -5 end
+		self:CState("CondOn", Train.SalonConditioner and Train.SalonConditioner.Value > 0.5 or false)
+		self:CState("CondLeto", leto)
+		self:CState("OutTemp", math.Round(tout,1))
 
 		local doorsOpen = false
 		for i,t in ipairs(self.Trains) do
@@ -319,33 +317,30 @@ function TRAIN_SYSTEM:Think()
 		elseif cnt == 0 or hold < cnt then self.ReserveCharged = false end
 		self.SDTrip = self.SDArmed == true and low >= 2 and Train.EmerBlockSD.Value < 0.5
 		self.ControllerPosition = math.Round(Train.Controller.Controller,1)
-		do
-			local km = Train.Controller.Controller
-			local now = CurTime()
-			local invalid = km ~= km or km > 1.001 or km < -1.101
-			local mid = not invalid and ((km > 0.001 and km < 0.199) or (km < -0.001 and km > -0.199) or (km < -0.951 and km > -0.999))
-			if mid then self.KMMidSince = self.KMMidSince or now else self.KMMidSince = nil end
-			self.KMMid = self.KMMidSince ~= nil and now - self.KMMidSince > 1
-			if invalid or (self.KMMidSince ~= nil and now - self.KMMidSince > 5) then self.KMFault = true end
-			local bd = Train.SF32 and Train.SF32.Value > 0.5
-			if bd then
-				if self.KMFault and self.KMBDOffLong and not self.KMClearAt then self.KMClearAt = now + 15 end
-				if self.KMBDOffSince then self.KMBDOffLong = self.KMBDOffLong or (now - self.KMBDOffSince >= 10) end
-				self.KMBDOffSince = nil
-				if self.KMClearAt and now >= self.KMClearAt and not mid and not invalid then
-					self.KMFault = false
-					self.KMClearAt = nil
-					self.KMBDOffLong = false
-				end
-				if not self.KMFault then self.KMBDOffLong = false end
-			else
-				self.KMBDOffSince = self.KMBDOffSince or now
-				self.KMBDOffLong = self.KMBDOffLong or (now - self.KMBDOffSince >= 10)
+		local km = Train.Controller.Controller
+		local invalid = km ~= km or km > 1.001 or km < -1.101
+		local mid = not invalid and ((km > 0.001 and km < 0.199) or (km < -0.001 and km > -0.199) or (km < -0.951 and km > -0.999))
+		if mid then self.KMMidSince = self.KMMidSince or now else self.KMMidSince = nil end
+		self.KMMid = self.KMMidSince ~= nil and now - self.KMMidSince > 1
+		if invalid or (self.KMMidSince ~= nil and now - self.KMMidSince > 5) then self.KMFault = true end
+		local bd = Train.SF32 and Train.SF32.Value > 0.5
+		if bd then
+			if self.KMFault and self.KMBDOffLong and not self.KMClearAt then self.KMClearAt = now + 15 end
+			if self.KMBDOffSince then self.KMBDOffLong = self.KMBDOffLong or (now - self.KMBDOffSince >= 10) end
+			self.KMBDOffSince = nil
+			if self.KMClearAt and now >= self.KMClearAt and not mid and not invalid then
+				self.KMFault = false
 				self.KMClearAt = nil
+				self.KMBDOffLong = false
 			end
-			if not bd then self.KMFault = true end
-			if self.KMFault then self.ControllerPosition = 0 end
+			if not self.KMFault then self.KMBDOffLong = false end
+		else
+			self.KMBDOffSince = self.KMBDOffSince or now
+			self.KMBDOffLong = self.KMBDOffLong or (now - self.KMBDOffSince >= 10)
+			self.KMClearAt = nil
 		end
+		if not bd then self.KMFault = true end
+		if self.KMFault then self.ControllerPosition = 0 end
         local pos = self.ControllerPosition
 		local EDTEmergency = RR and Train.EmergencyBrake.Value > 0.5 and not (BTBU and BTBU.Blocked)
 		if EDTEmergency then
@@ -468,36 +463,31 @@ function TRAIN_SYSTEM:Think()
 		self:CState("DoorsSelectRight", self.DoorsSelectRight)
 		self:CState("DoorsOpenLeft", self.DoorsOpenLeft)
 		self:CState("DoorsOpenRight", self.DoorsOpenRight)
-		do
-			local now = CurTime()
-			local en = Train.BVEnable.Value > 0.5
-			local dis = Train.BVDisable.Value > 0.5
-			if dis and not en then
-				self.BVDisHold = self.BVDisHold or now
-				if now - self.BVDisHold >= BV_HOLD_TIME then self.BVOff = true end
-			else
-				self.BVDisHold = nil
-			end
-			if en and not dis then
-				self.BVEnHold = self.BVEnHold or now
-				if not self.BVEnDone and now - self.BVEnHold >= BV_HOLD_TIME then
-					self.BVEnDone = true
-					self.BVOff = false
-					self.BVResetCount = (self.BVResetCount or 0) + 1
-				end
-			else
-				self.BVEnHold = nil
-				self.BVEnDone = nil
-			end
-			self:CState("BVDisable", self.BVOff == true)
-			self:CState("BVEnable", self.BVResetCount or 0)
+		local en = Train.BVEnable.Value > 0.5
+		local dis = Train.BVDisable.Value > 0.5
+		if dis and not en then
+			self.BVDisHold = self.BVDisHold or now
+			if now - self.BVDisHold >= BV_HOLD_TIME then self.BVOff = true end
+		else
+			self.BVDisHold = nil
 		end
-
-		do
-			local want = Train.MFDU and Train.MFDU.StorageEnabled == true
-			for i,t in ipairs(self.Trains) do
-				self:CStateTarget("StorageMode"..i,"StorageMode","BUV",t.ID,(want and (i == 1 or (#self.Trains == 8 and i == #self.Trains))) and true or false)
+		if en and not dis then
+			self.BVEnHold = self.BVEnHold or now
+			if not self.BVEnDone and now - self.BVEnHold >= BV_HOLD_TIME then
+				self.BVEnDone = true
+				self.BVOff = false
+				self.BVResetCount = (self.BVResetCount or 0) + 1
 			end
+		else
+			self.BVEnHold = nil
+			self.BVEnDone = nil
+		end
+		self:CState("BVDisable", self.BVOff == true)
+		self:CState("BVEnable", self.BVResetCount or 0)
+
+		local want = Train.MFDU and Train.MFDU.StorageEnabled == true
+		for i,t in ipairs(self.Trains) do
+			self:CStateTarget("StorageMode"..i,"StorageMode","BUV",t.ID,(want and (i == 1 or (#self.Trains == 8 and i == #self.Trains))) and true or false)
 		end
 
 		local slopeSpeed = math.max(Train.ATC1.Speed or 0, Train.Speed or 0)

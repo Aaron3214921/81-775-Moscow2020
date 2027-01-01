@@ -36,6 +36,13 @@ end
 if TURBOSTROI then return end
 
 function TRAIN_SYSTEM:CANReceive(source,sourceid,target,targetid,textdata,numdata)
+	if SERVER and source=="CIK" then
+		if textdata=="ShowTime" or textdata=="ShowSpeed" or textdata=="ShowThemp" then
+			self.Train:SetNW2Bool("BNT:"..textdata,numdata)
+		elseif textdata=="Volume" then
+			self.Train:SetNW2Int("BNT:Volume",numdata)
+		end
+	end
     if textdata == "Last" then self.Last = numdata end
     if textdata == "First" then self.First = numdata end
 	if textdata == "Station" then self.Station = numdata end
@@ -46,8 +53,8 @@ function TRAIN_SYSTEM:CANReceive(source,sourceid,target,targetid,textdata,numdat
 	if textdata == "Active" then self.Active = numdata  end
 	if textdata == "Wagon" then self.Wagon = numdata  end
 	if textdata == "Sync" then self.Sync = numdata  end
-	if textdata == "Depart123" then self.Train:SetNW2Bool("Depart123", numdata)
-	 end
+	if textdata == "IsLoop" then self.IsLoop = numdata end
+	if textdata == "Depart123" then self.Train:SetNW2Bool("Depart123", numdata) end
 end
 
 if SERVER then
@@ -64,6 +71,7 @@ if SERVER then
 		Train:SetNW2Bool("BNT:Depaeted",self.Depaeted)
 		Train:SetNW2Bool("BNT:Active",self.Active)
 		Train:SetNW2Bool("BNT:Sync",self.Sync)
+		Train:SetNW2Bool("BNT:IsLoop",self.IsLoop or false)
 		Train:SetNW2Bool("BNT:Orientation",self.Train.BUV.Orientation)
 
 		self.Ay = math.Clamp(self.Ay + (self.Arrived and 20 or -20),0,200)
@@ -156,6 +164,7 @@ if CLIENT then
 			depaeted = self.Train:GetNW2Bool("BNT:Depaeted"),
 			active = self.Train:GetNW2Bool("BNT:Active"),
 			sync = self.Train:GetNW2Bool("BNT:Sync"),
+			isLoop = self.Train:GetNW2Bool("BNT:IsLoop", false),
 			ay = self.Train:GetNW2Int("BNT:Ay", 0),
 			wagon = self.Train:GetNW2Int("BNT:Wagon", 11),
 			orientation = self.Train:GetNW2Bool("BNT:Orientation")
@@ -245,6 +254,14 @@ if CLIENT then
 
 	local optimizationCV
 	function TRAIN_SYSTEM:ClientThink()
+		local car = self.Train
+		if car:GetNW2Bool("AnnouncerPlaying",false) and car.Sounds then
+			local volume=car:GetNW2Int("BNT:Volume",50)/100
+			for i in ipairs(car.AnnouncerPositions or {}) do
+				local channel=car.Sounds["announcer"..i]
+				if IsValid(channel) then channel:SetVolume(volume) end
+			end
+		end
 		optimizationCV = optimizationCV or GetConVar("775_optimization")
 		local optimizationFlag = optimizationCV:GetInt()
     if optimizationFlag == 1 then
@@ -283,8 +300,8 @@ if CLIENT then
 		local tx,_ = draw.SimpleText(station.fname or station.name,cs and "Metrostroi_775D_MS100" or "Metrostroi_775D_MS50",sll-15-(cs and 30 or 0)-sllc,(cs and 130 or 180)+Ay+y,Color(255*b,255*b,255*b,sname and ((150-Ay)*1.7) or 0),0,1)
 		if cs and sname then
 			DrawBox(40,20-200+Ay+y,tx+10,170,Color(color.r,color.g,color.b,Ay*1.7))
-			draw.SimpleText(station.ename or "",cs and "Metrostroi_775D_MS50" or "Metrostroi_775D_MS40",sll-8-(cs and 30 or 6)-sllc,(cs and 130-70 or 170-40)-200+Ay+y,Color(255*b,255*b,255*b,sname and 255 or 0),0,1)
-			draw.SimpleText(station.fname or station.name,cs and "Metrostroi_775D_MS100" or "Metrostroi_775D_MS50",sll-15-(cs and 30 or 0)-sllc,(cs and 130 or 170)-200+Ay+y,Color(255*b,255*b,255*b,sname and 255 or 0),0,1)
+			draw.SimpleText(station.ename or "",cs and "Metrostroi_775D_MS50" or "Metrostroi_775D_MS40",40 + 5,(cs and 130-70 or 170-40)-200+Ay+y,Color(255*b,255*b,255*b,sname and 255 or 0),0,1)
+			draw.SimpleText(station.fname or station.name,cs and "Metrostroi_775D_MS100" or "Metrostroi_775D_MS50",40 + 5,(cs and 130 or 170)-200+Ay+y,Color(255*b,255*b,255*b,sname and 255 or 0),0,1)
 		end
 		if cl then
 			self.ltx = cl and 0 or tx
@@ -326,18 +343,40 @@ if CLIENT then
 	end
 
 
-	function TRAIN_SYSTEM:drawLine(sname,map,fs,ls,cs,p,l,color,arrived,Ay,y)
+	function TRAIN_SYSTEM:drawLine(sname,map,fs,ls,cs,p,l,color,arrived,Ay,y,isLoop)
+		local count = map and #map or 0
 		local css = math.floor(cs/2)+fs
+		if isLoop and count > 0 then
+			css = ((css - 1) % count) + 1
+		end
 		if css == nil then return end
 		self.sll = 90
 		if not sname then
-		DrawBox(self.flx,H/2-5+y,self.llx,10,color)
+			DrawBox(self.flx,H/2-5+y,self.llx,10,color)
 		end
-		for i = fs , ls do
-			if i == ls then
-											self:DrawStation(sname,map[i],color,css==fs,css==ls,self.sll,i==css,i == ls,self.sllc,arrived,Ay,y,i == fs)
-			else
-				self.sll = self.sll + 100 + self:DrawStation(sname,map[i],color,css==fs,css==ls,self.sll,i==css,i == ls,self.sllc,arrived,Ay,y,i == fs)
+
+		if isLoop and count > 0 then
+			local stationCount = 8
+			for idx = 1, stationCount do
+				local mapIdx = ((css - 1 + (idx - 1)) % count) + 1
+				local isFirst = (idx == 1)
+				local isLast = (idx == stationCount)
+				local isCurr = isFirst
+
+				if isLast then
+					self:DrawStation(sname,map[mapIdx],color,isFirst,isLast,self.sll,isCurr,isLast,self.sllc,arrived,Ay,y,isFirst)
+				else
+					self.sll = self.sll + 100 + self:DrawStation(sname,map[mapIdx],color,isFirst,isLast,self.sll,isCurr,isLast,self.sllc,arrived,Ay,y,isFirst)
+				end
+			end
+		else
+			for i = fs , ls do
+				if not map or not map[i] then break end
+				if i == ls then
+					self:DrawStation(sname,map[i],color,css==fs,css==ls,self.sll,i==css,i == ls,self.sllc,arrived,Ay,y,i == fs)
+				else
+					self.sll = self.sll + 100 + self:DrawStation(sname,map[i],color,css==fs,css==ls,self.sll,i==css,i == ls,self.sllc,arrived,Ay,y,i == fs)
+				end
 			end
 		end
 		self.sllr = self.sll
@@ -491,6 +530,7 @@ if CLIENT then
 	end
 
 	local function drawsinfo(ys,wagon,last,map,cs)
+		if not map or not map[cs] then return end
 		local wagons = math.floor(wagon*0.1)
 		wagon = wagon - wagons*10
 		if not last then
@@ -514,7 +554,7 @@ if CLIENT then
 			{x=3629+80+21,y=390+25+ys}
 		})
 
-		if map[cs].tre then
+		if map[cs] and map[cs].tre then
 			if map[cs].tre.l then
 				LeftExit(map[cs].tre.l,ys,map,cs)
 			end
@@ -570,6 +610,7 @@ if CLIENT then
 		local depaeted = data.depaeted
 		local active = data.active
 		local sync = data.sync
+		local isLoop = data.isLoop
 		local Ay = data.ay
 		local wagon = data.wagon
 
@@ -628,35 +669,40 @@ if CLIENT then
 				self.ActiveLY = nil
 			end
 
-			local IsLeft = left and not Map[math.floor(CS/2)+FS].right[path]
-			local IsRight = not left and Map[math.floor(CS/2)+FS].right[path]
+			local curIdx = math.floor(CS/2)+FS
+			if isLoop and Map and #Map > 0 then
+				curIdx = ((curIdx - 1) % #Map) + 1
+			end
+			local curSt = Map[curIdx]
+			local IsLeft = left and not (curSt and curSt.right and curSt.right[path])
+			local IsRight = not left and (curSt and curSt.right and curSt.right[path])
 
 			local oyStep,ayStep
 			if left then
-				oyStep = (left and Map[math.floor(CS/2)+FS].right[path]) and 5 or -5
+				oyStep = (left and curSt and curSt.right and curSt.right[path]) and 5 or -5
 				ayStep = (IsLeft and (depaeted and self.SlonA < 120)) and 5 or -5
 				self.Oyl = math.Clamp(self.Oyl+oyStep,0,150)
 				self.Ayl = math.Clamp(self.Ayl+ayStep,0,150)
 			else
-				oyStep = (not left and not Map[math.floor(CS/2)+FS].right[path]) and 5 or -5
+				oyStep = (not left and not (curSt and curSt.right and curSt.right[path])) and 5 or -5
 				ayStep = (IsRight and (depaeted and self.SlonA < 120)) and 5 or -5
 				self.Oyr = math.Clamp(self.Oyr+oyStep,0,150)
 				self.Ayr = math.Clamp(self.Ayr+ayStep,0,150)
 			end
 			self.sllcMax = nil
 
-			draw.SimpleText(Format("%d км/ч",speed),"Metrostroi_775D_MS50",W/2-250,30,Color(150,150,150),1,1)
-			draw.SimpleText(Format("%d °C",temp),"Metrostroi_775D_MS50",W/2+250,30,Color(150,150,150),1,1)
-			draw.SimpleText(os.date("!%H:%M",time),"Metrostroi_775D_MS50",W/2,30,Color(150,150,150),1,1)
+			if Train:GetNW2Bool("BNT:ShowSpeed",true) then draw.SimpleText(Format("%d км/ч",speed),"Metrostroi_775D_MS50",W/2-250,30,Color(150,150,150),1,1) end
+			if Train:GetNW2Bool("BNT:ShowThemp",true) then draw.SimpleText(Format("%d °C",temp),"Metrostroi_775D_MS50",W/2+250,30,Color(150,150,150),1,1) end
+			if Train:GetNW2Bool("BNT:ShowTime",true) then draw.SimpleText(os.date("!%H:%M",time),"Metrostroi_775D_MS50",W/2,30,Color(150,150,150),1,1) end
 
 			local tw,_ = draw.SimpleText(Metrostroi.ANNOUNCER_MAP_775[line].fname,"Metrostroi_775D_MS50",W-50,30,Color(0,0,0),2,1)
 			draw.SimpleText(Metrostroi.ANNOUNCER_MAP_775[line].pic,"Metrostroi_775D_MSP75",W-70-tw,35,Metrostroi.ANNOUNCER_MAP_775[line].color,2,1)
-			local last = math.floor(CS/2)+FS == LS and arrived
+			local last = not isLoop and (math.floor(CS/2)+FS == LS and arrived)
 			if last then
 				DrawBox(0,0,W,H,Color(249,207,9))
 			end
 			local OAyl = math.Clamp((left and self.Oyl or self.Oyr)+(left and self.Ayl or self.Ayr),0,150)
-			self:drawLine(true,Map,FS,LS,CS,path,line,Metrostroi.ANNOUNCER_MAP_775[line].color,arrived,Ay,OAyl)
+			self:drawLine(true,Map,FS,LS,CS,path,line,Metrostroi.ANNOUNCER_MAP_775[line].color,arrived,Ay,OAyl,isLoop)
 			if last then
 				local slon = surface.GetTextureID("dss/slon")
 				surface.SetTexture(slon)
@@ -665,8 +711,8 @@ if CLIENT then
 				draw.SimpleText("Конечная","Metrostroi_775D_MS150",W/2,H/2-50+OAyl-125,Color(0,0,0),1,1)
 				draw.SimpleText("Поезд дальше не идет, пожалуйста, выйдите из вагона","Metrostroi_775D_MS75",W/2,H/2+50+OAyl-125,Color(0,0,0),1,1)
 			end
-			drawsinfo(OAyl,wagon,last,Map,math.floor(CS/2)+FS)
-				self:drawLine(false,Map,FS,LS,CS,path,line,Metrostroi.ANNOUNCER_MAP_775[line].color,arrived,Ay,OAyl)
+			drawsinfo(OAyl,wagon,last,Map,curIdx)
+				self:drawLine(false,Map,FS,LS,CS,path,line,Metrostroi.ANNOUNCER_MAP_775[line].color,arrived,Ay,OAyl,isLoop)
 
 			DrawBox(0,-150+(left and self.Oyl or self.Oyr),W,150,Color(200,200,200))
 			draw.SimpleText("Выход из дверей напротив","Metrostroi_775D_MS75",W/2,-75+(left and self.Oyl or self.Oyr),Color(0,0,0),1,1)
